@@ -680,6 +680,459 @@ lh_tick($S, 20315, $io);
 lh_tick($S, 20316, $io);
 same($results(), array('r-2:queued', 'r-2:not_played'), 'restart: the second poll confirms it and settles not_played');
 same(count(array_filter(vote_paths($votes), function ($p) { return $p === '/api/relay/vote/round'; })), 2, 'restart: the restarted song opens its own round');
+/* ---------- Song voting: a winner with an intro ("plays first") ---------- */
+
+// Rows: 1 Carol, 2 pause, 3 Tree Twinkle, 4 Intro - Feliz, 5 Feliz Navidad, 6 Intro - Sleigh, 7 Sleigh Ride,
+// 8 Intro - Ghost, 9 Ghost, 10 Last Song.
+$introPl = array('leadIn' => array(), 'leadOut' => array(), 'mainPlaylist' => array(
+    pl_entry('both', 'Carol of the Bells.fseq', 'Carol of the Bells.mp3'),
+    pl_entry('pause'),
+    pl_entry('sequence', 'Tree Twinkle.fseq'),
+    pl_entry('sequence', 'Intro - Feliz.fseq'),
+    pl_entry('both', 'Feliz Navidad.fseq', 'Feliz Navidad.mp3'),
+    pl_entry('sequence', 'Intro - Sleigh.fseq'),
+    pl_entry('media', null, 'Sleigh Ride.mp3'),
+    pl_entry('sequence', 'Intro - Ghost.fseq'),
+    pl_entry('sequence', 'Ghost.fseq'),
+    pl_entry('both', 'Last Song.fseq', 'Last Song.mp3'),
+));
+// The intro sits after its song here, so an inserted intro leaves the song as the show's next row.
+$introPl2 = array('leadIn' => array(), 'leadOut' => array(), 'mainPlaylist' => array(
+    pl_entry('sequence', 'Opener.fseq'), pl_entry('sequence', 'Song X.fseq'), pl_entry('sequence', 'Intro X.fseq'), pl_entry('sequence', 'Closer.fseq'),
+));
+function iv($seq, $media, $played, $left, $index, $count = 10)
+{
+    $st = vote_status($seq, $media, $played, $left, $index);
+    $st['current_playlist']['count'] = (string) $count;
+    return $st;
+}
+lh_write_json('voting.json', array('enabled' => true));
+$cur->reply = $votingOn;
+$plFile->merged = $introPl;
+$plFile->raw = $introPl;
+$vc->refuse = array();
+$vc->result = array('code' => 200, 'json' => array('ok' => true, 'paused' => false), 'retryAfter' => null);
+$io['command'] = function ($playlist, $position) use (&$commands, $vc) { $commands[] = array($playlist, $position); return $vc->commandOk && !in_array($position, $vc->refuse, true); };
+function intro_claim(&$S, &$t, $seq, $media, $index, $winner, $intro, $count = 10)
+{
+    global $cur, $vc, $io;
+    $reply = array('status' => 'winner', 'songId' => 's', 'lorName' => $winner);
+    if ($intro !== null) {
+        $reply['intro'] = array('songId' => 'i', 'lorName' => $intro);
+    }
+    $vc->claim = array('code' => 200, 'json' => $reply, 'retryAfter' => null);
+    $cur->status = iv($seq, $media, 1, 200, $index, $count);
+    lh_tick($S, $t++, $io);
+    $cur->status = iv($seq, $media, 185, 20, $index, $count);
+    lh_tick($S, $t++, $io);
+    lh_tick($S, $t++, $io); // owed results go out at the start of the next tick
+}
+function intro_fresh(&$S, &$votes, &$commands, &$t)
+{
+    $S = lh_new_state();
+    $votes = array();
+    $commands = array();
+    $t += 1000;
+}
+$t = 30000;
+$carol = array('Carol of the Bells.fseq', 'Carol of the Bells.mp3');
+
+// Inserted intro, then the song inserted during the intro; the 0.1 s glitch frame after the intro was queued changes nothing.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+same($commands, array(array('Show', 8)), 'intro: the intro is inserted, not the song');
+same($results(), array('r-2:queued'), 'intro: queued reported once, when the first item is queued');
+check($S['vote']['chain'] !== null && $S['vote']['chain']['song'] === 'Ghost.fseq' && $S['vote']['chain']['intro'] === 'Intro - Ghost.fseq' && $S['vote']['chain']['roundId'] === 'r-2', 'intro: the chain remembers round, song and intro');
+same(LightHunt\lh_poll_seconds($S, $t), 1, 'intro: the poller goes to 1 second polls');
+$cur->status = iv($carol[0], $carol[1], 0, 210, 1);
+lh_tick($S, $t++, $io);
+check($S['vote']['chain'] !== null && $results() === array('r-2:queued'), 'intro: a glitch frame of the old song does not end the chain');
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 1, 70);
+lh_tick($S, $t++, $io);
+same($commands, array(array('Show', 8), array('Show', 9)), 'intro: the song is inserted as soon as the intro starts');
+same($results(), array('r-2:queued'), 'intro: still one result so far');
+check($S['vote']['chain'] === null && $S['vote']['queued']['name'] === 'Ghost.fseq' && $S['vote']['inWinner'] === true && $S['vote']['showPos'] === 1, 'intro: the song is the queued item; inWinner and showPos survive both inserts');
+same(LightHunt\lh_poll_seconds($S, $t), 5, 'intro: back to 5 second polls once the song is queued');
+same(count(array_filter(vote_paths($votes), function ($p) { return $p === '/api/relay/vote/round'; })), 1, 'intro: no ballot opens for the intro');
+$cur->status = vote_status_inserted('Ghost.fseq', null, 1, 100);
+lh_tick($S, $t++, $io);
+lh_tick($S, $t++, $io);
+same($results(), array('r-2:queued', 'r-2:played'), 'intro: played when the song starts');
+
+// Intro that plays next anyway, song right behind it: nothing is inserted at all.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, 'Tree Twinkle.fseq', null, 3, 'Feliz Navidad.fseq', 'Intro - Feliz.fseq');
+same($commands, array(), 'intro next anyway: nothing inserted for the intro');
+check($S['vote']['chain'] !== null && $results() === array('r-2:queued'), 'intro next anyway: chain pending, queued reported');
+$cur->status = iv('Intro - Feliz.fseq', null, 1, 6, 4);
+lh_tick($S, $t++, $io);
+same($commands, array(), 'intro next anyway: the song behind it is next anyway, nothing inserted');
+check($S['vote']['chain'] === null && $S['vote']['queued']['name'] === 'Feliz Navidad.fseq' && $S['vote']['inWinner'] === false, 'intro next anyway: the song is queued');
+$cur->status = iv('Feliz Navidad.fseq', 'Feliz Navidad.mp3', 1, 200, 5);
+lh_tick($S, $t++, $io);
+lh_tick($S, $t++, $io);
+same($results(), array('r-2:queued', 'r-2:played'), 'intro next anyway: played');
+
+// Inserted intro, but the song is the show's next row after where the show was: nothing more is inserted.
+$plFile->merged = $introPl2;
+$plFile->raw = $introPl2;
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, 'Opener.fseq', null, 1, 'Song X.fseq', 'Intro X.fseq', 4);
+same($commands, array(array('Show', 3)), 'inserted intro: only the intro goes in');
+$cur->status = vote_status_inserted('Intro X.fseq', null, 1, 6);
+lh_tick($S, $t++, $io);
+same($commands, array(array('Show', 3)), 'inserted intro: the song is next after the show row, nothing inserted');
+$cur->status = iv('Song X.fseq', null, 1, 100, 2, 4);
+lh_tick($S, $t++, $io);
+lh_tick($S, $t++, $io);
+same($results(), array('r-2:queued', 'r-2:played'), 'inserted intro: played when the show resumes with the song');
+$plFile->merged = $introPl;
+$plFile->raw = $introPl;
+
+// Intro not in the playlist, or refused: the song plays alone, as without an intro.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Nope.fseq');
+same($commands, array(array('Show', 9)), 'intro absent: the song is inserted');
+check($S['vote']['chain'] === null && $S['vote']['queued']['name'] === 'Ghost.fseq', 'intro absent: no chain, the song is queued');
+same($results(), array('r-2:queued'), 'intro absent: queued reported');
+$cur->status = vote_status_inserted('Ghost.fseq', null, 1, 100);
+lh_tick($S, $t++, $io);
+lh_tick($S, $t++, $io);
+same($results(), array('r-2:queued', 'r-2:played'), 'intro absent: played');
+intro_fresh($S, $votes, $commands, $t);
+$vc->refuse = array(8);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$vc->refuse = array();
+same($commands, array(array('Show', 8), array('Show', 9)), 'intro refused: FPP is asked for the song next');
+check($S['vote']['chain'] === null && $S['vote']['queued']['name'] === 'Ghost.fseq' && $results() === array('r-2:queued'), 'intro refused: the song is queued alone');
+// An intro with the same name as the song is no intro.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Ghost.fseq');
+check($S['vote']['chain'] === null && $commands === array(array('Show', 9)), 'intro same as song: song alone');
+// Song absent: missing, nothing inserted.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Gone.fseq', 'Intro - Ghost.fseq');
+same($commands, array(), 'song absent: nothing inserted, not even the intro');
+same($results(), array('r-2:missing'), 'song absent: missing');
+check($S['vote']['chain'] === null, 'song absent: no chain');
+
+// Something else starts instead of the intro: not_played. The song starting without its intro counts as played.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$cur->status = iv('Last Song.fseq', 'Last Song.mp3', 1, 200, 10);
+lh_tick($S, $t++, $io);
+lh_tick($S, $t++, $io);
+same($results(), array('r-2:queued', 'r-2:not_played'), 'chain: not_played when something else starts');
+check($S['vote']['chain'] === null && $S['vote']['queued'] === null, 'chain: over');
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$cur->status = vote_status_inserted('Ghost.fseq', null, 1, 100);
+lh_tick($S, $t++, $io);
+lh_tick($S, $t++, $io);
+same($results(), array('r-2:queued', 'r-2:played'), 'chain: played when the song itself starts');
+same(LightHunt\lh_poll_seconds($S, $t), 5, 'chain: polls slow again');
+
+// The song is refused while the intro plays: not_played.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$vc->refuse = array(9);
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 1, 6);
+lh_tick($S, $t++, $io);
+lh_tick($S, $t++, $io);
+$vc->refuse = array();
+same($results(), array('r-2:queued', 'r-2:not_played'), 'chain: not_played when FPP refuses the song');
+check($S['vote']['chain'] === null && $S['vote']['queued'] === null, 'chain: over after a refused song');
+same(count($commands), 2, 'chain: the refused song is not asked for twice');
+
+// Shuffle went on while the intro waited: cannot insert, not_played.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$plFile->raw = $introPl + array('random' => 1);
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 1, 6);
+lh_tick($S, $t++, $io);
+lh_tick($S, $t++, $io);
+$plFile->raw = $introPl;
+same($commands, array(array('Show', 8)), 'chain shuffled: the song is not inserted');
+same($results(), array('r-2:queued', 'r-2:not_played'), 'chain shuffled: not_played');
+
+// FPP does not give the playlist while the intro starts: tried again on the next poll while the intro plays.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$plFile->raw = null;
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 1, 6);
+lh_tick($S, $t++, $io);
+lh_tick($S, $t++, $io);
+check($S['vote']['chain'] !== null && $S['vote']['chain']['playing'] === true && $commands === array(array('Show', 8)), 'chain retry: waits, nothing inserted yet');
+same(LightHunt\lh_poll_seconds($S, $t), 1, 'chain retry: still polling fast');
+$plFile->raw = $introPl;
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 3, 4);
+lh_tick($S, $t++, $io);
+same($commands, array(array('Show', 8), array('Show', 9)), 'chain retry: the song is inserted once FPP answers');
+check($S['vote']['chain'] === null && $S['vote']['queued']['name'] === 'Ghost.fseq' && $S['vote']['inWinner'] === true, 'chain retry: queued with the right state');
+// A restart of the intro while its song still waits keeps what the first start worked out.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$plFile->raw = null;
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 1, 60);
+lh_tick($S, $t++, $io);
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 30, 30);
+lh_tick($S, $t++, $io);
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 2, 58);
+lh_tick($S, $t++, $io);
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 4, 56);
+lh_tick($S, $t++, $io);
+check($S['vote']['inWinner'] === true && $S['vote']['showPos'] === 1, 'chain retry: an intro that restarts keeps inWinner and showPos');
+$plFile->raw = $introPl;
+lh_tick($S, $t++, $io);
+same($commands, array(array('Show', 8), array('Show', 9)), 'chain retry: song inserted after the intro restarted');
+$plFile->raw = $introPl;
+
+// Light Hunt is down when the intro starts: no Light Hunt calls, but the song still goes in, and the result is sent later.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$n = count($votes);
+$cur->reply = array('code' => 0, 'json' => null, 'retryAfter' => null, 'errno' => 7, 'error' => 'refused');
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 1, 6);
+lh_tick($S, $t++, $io);
+same($S['lastOk'], false, 'offline: Light Hunt counted as unreachable');
+same($commands, array(array('Show', 8), array('Show', 9)), 'offline: the song is inserted without Light Hunt');
+same(count($votes), $n, 'offline: no call to Light Hunt');
+$cur->status = vote_status_inserted('Ghost.fseq', null, 1, 100);
+lh_tick($S, $t++, $io);
+lh_tick($S, $t++, $io);
+same(count($votes), $n, 'offline: still no call to Light Hunt');
+$cur->reply = $votingOn;
+$t += 100;
+lh_tick($S, $t++, $io);
+same($results(), array('r-2:queued', 'r-2:played'), 'offline: the owed result goes out once Light Hunt answers');
+
+// Voting switched off on the player, and off on Light Hunt, while the intro waits: the pick is still played out.
+foreach (array('player', 'light hunt') as $off) {
+    intro_fresh($S, $votes, $commands, $t);
+    intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+    if ($off === 'player') {
+        @unlink(lh_file('voting.json'));
+    } else {
+        $cur->reply = $ok;
+    }
+    $cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 1, 6);
+    lh_tick($S, $t++, $io);
+    same($commands, array(array('Show', 8), array('Show', 9)), "switched off on $off: the song is still queued behind the intro");
+    $cur->status = vote_status_inserted('Ghost.fseq', null, 1, 100);
+    lh_tick($S, $t++, $io);
+    lh_tick($S, $t++, $io);
+    same($results(), array('r-2:queued', 'r-2:played'), "switched off on $off: played still reported");
+    lh_write_json('voting.json', array('enabled' => true));
+    $cur->reply = $votingOn;
+}
+
+// A chain that never starts ends after 10 minutes, and the poller does not stay fast forever.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$start = $S['vote']['chain']['at'];
+$cur->status = iv($carol[0], $carol[1], 190, 15, 1);
+lh_tick($S, $start + 599, $io);
+check($S['vote']['chain'] !== null && $results() === array('r-2:queued'), 'expiry: still waiting at 9 minutes 59');
+same(LightHunt\lh_poll_seconds($S, $start + 599), 1, 'expiry: fast until then');
+same(LightHunt\lh_poll_seconds($S, $start + 600), 5, 'expiry: slow again at 10 minutes even if no tick ran');
+lh_tick($S, $start + 600, $io);
+lh_tick($S, $start + 601, $io);
+same($results(), array('r-2:queued', 'r-2:not_played'), 'expiry: not_played after 10 minutes');
+check($S['vote']['chain'] === null, 'expiry: chain dropped');
+
+// FPP 10.2 can show a new 12 second item with the old song's 64 second length for one poll: the ballot that opens is dropped, never claimed.
+intro_fresh($S, $votes, $commands, $t);
+$cur->status = iv('Intro - Ghost.fseq', null, 0, 64, 1);
+lh_tick($S, $t++, $io);
+$opened = count($votes);
+$cur->status = iv('Intro - Ghost.fseq', null, 5, 7, 1);
+lh_tick($S, $t += 5, $io);
+check(strpos(json_encode(array_slice($votes, $opened)), 'claim') === false, 'wrong length frame: no claim during the intro');
+check($S['vote']['roundId'] !== null, 'wrong length frame: one short reading only holds the claim');
+$cur->status = iv('Intro - Ghost.fseq', null, 10, 2, 1);
+lh_tick($S, $t += 5, $io);
+check($S['vote']['roundId'] === null, 'wrong length frame: its ballot is dropped on the second short reading');
+check(strpos(json_encode(array_slice($votes, $opened)), 'claim') === false, 'wrong length frame: still no claim');
+// A real song keeps its ballot. FPP rounds both clocks down, so 60.5 seconds reads 60 and then 59; and one bad poll proves nothing.
+$vc->claim = array('code' => 200, 'json' => array('status' => 'no_votes'), 'retryAfter' => null);
+foreach (array(
+    '60.5 s song' => array(array(0, 60), array(5, 54), array(10, 49), array(41, 18)),
+    '60.5 s song that opened with a 200 s length' => array(array(0, 200), array(5, 54), array(10, 49), array(41, 18)),
+    'one bad short poll' => array(array(0, 200), array(5, 7), array(10, 190), array(185, 15)),
+    'bad polls later on' => array(array(0, 200), array(5, 195), array(5, 25), array(5, 24), array(185, 15)),
+) as $label => $polls) {
+    intro_fresh($S, $votes, $commands, $t);
+    foreach ($polls as $p) {
+        $cur->status = iv('Last Song.fseq', null, $p[0], $p[1], 10);
+        lh_tick($S, $t += 5, $io);
+    }
+    same(count(array_keys(vote_paths($votes), '/api/relay/vote/claim')), 1, "wrong length frame: $label is still claimed");
+}
+// A 0/0 reading is no length at all: claimed as before, never dropped.
+intro_fresh($S, $votes, $commands, $t);
+$cur->status = iv('Last Song.fseq', null, 0, 200, 10);
+lh_tick($S, $t += 5, $io);
+$cur->status = iv('Last Song.fseq', null, 0, 0, 10);
+lh_tick($S, $t += 5, $io);
+same(count(array_keys(vote_paths($votes), '/api/relay/vote/claim')), 1, 'wrong length frame: 0/0 is not a length');
+
+// 1 second polls send Light Hunt no more than 5 second polls did: reports and results are timed, not counted.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$posts = array();
+$n = count($votes);
+for ($i = 0; $i < 45; $i++) {
+    $cur->status = iv($carol[0], $carol[1], 186 + $i, 15, 1);
+    lh_tick($S, $t++, $io);
+}
+check(count($posts) <= 3, '1 s polls: at most one report per heartbeat (' . count($posts) . ' in 45 s)');
+same(count($votes), $n, '1 s polls: no vote calls while the chain waits');
+check($S['vote']['chain'] !== null, '1 s polls: chain still waiting');
+
+// Nor when Light Hunt answers 429 or errors: no retry sooner than a 5 second poll would make it.
+foreach (array(429, 500) as $code) {
+    intro_fresh($S, $votes, $commands, $t);
+    intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+    $cur->reply = array('code' => $code, 'json' => null, 'retryAfter' => 0);
+    $io['rand'] = function () { return 0.0; };
+    $sentAt = array();
+    for ($i = 0; $i < 60; $i++) {
+        $n = count($posts);
+        lh_tick($S, $t++, $io);
+        if (count($posts) > $n) {
+            $sentAt[] = $t;
+        }
+    }
+    $io['rand'] = function () { return 0.5; };
+    $gaps = array();
+    for ($i = 1; $i < count($sentAt); $i++) {
+        $gaps[] = $sentAt[$i] - $sentAt[$i - 1];
+    }
+    check($gaps && min($gaps) >= 5, "1 s polls: $code is retried no sooner than 5 s (" . json_encode($gaps) . ')');
+    $cur->reply = $votingOn;
+}
+
+// The song goes in behind the intro before the tags, the report and the owed results, each of which can take seconds.
+$vc->result = array('code' => 0, 'json' => null, 'retryAfter' => null);
+$plFile->raw = $introPl;
+$plFile->raw['mainPlaylist'][] = pl_entry('media', null, 'Intro - Media.mp3');
+foreach (array('Intro - Ghost.fseq', 'Intro - Media.mp3') as $introName) {
+    intro_fresh($S, $votes, $commands, $t);
+    intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', $introName);
+    $order = array();
+    $slow = $io;
+    foreach (array('tags', 'post', 'vote', 'command') as $call) {
+        $slow[$call] = function () use (&$order, $io, $call) {
+            $order[] = $call;
+            return call_user_func_array($io[$call], func_get_args());
+        };
+    }
+    $t += 30;
+    $cur->status = $introName === 'Intro - Ghost.fseq' ? vote_status_inserted($introName, 'Voice ' . $t . '.mp3', 0, 4) : vote_status_inserted(null, $introName, 0, 4);
+    lh_tick($S, $t++, $slow);
+    same($order, array('command', 'tags', 'post', 'vote'), "order: $introName, the song is queued first");
+    same(end($commands), array('Show', 9), "order: $introName, and it is the song");
+}
+$plFile->raw = $introPl;
+$vc->result = array('code' => 200, 'json' => array('ok' => true, 'paused' => false), 'retryAfter' => null);
+
+// A repeating show on its last row wraps to row 1. FPP says repeat is off while an inserted item plays, so the
+// show's own setting is remembered: the song the show resumes with is not inserted as well.
+$repeats = function ($st) { $st['repeat_mode'] = 1; return $st; };
+intro_fresh($S, $votes, $commands, $t);
+$vc->claim = array('code' => 200, 'json' => array('status' => 'winner', 'lorName' => $carol[0], 'intro' => array('lorName' => 'Intro - Ghost.fseq')), 'retryAfter' => null);
+$cur->status = $repeats(iv('Last Song.fseq', null, 1, 200, 10));
+lh_tick($S, $t++, $io);
+$cur->status = $repeats(iv('Last Song.fseq', null, 185, 15, 10));
+lh_tick($S, $t++, $io);
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 1, 10);
+lh_tick($S, $t++, $io);
+same($commands, array(array('Show', 8)), 'repeat: the song on row 1 is next anyway after an inserted intro');
+intro_fresh($S, $votes, $commands, $t);
+$vc->claim = array('code' => 200, 'json' => array('status' => 'winner', 'lorName' => 'Ghost.fseq'), 'retryAfter' => null);
+$cur->status = $repeats(iv('Last Song.fseq', null, 1, 200, 10));
+lh_tick($S, $t++, $io);
+$cur->status = $repeats(iv('Last Song.fseq', null, 185, 15, 10));
+lh_tick($S, $t++, $io);
+$vc->claim = array('code' => 200, 'json' => array('status' => 'winner', 'lorName' => $carol[0]), 'retryAfter' => null);
+$cur->status = vote_status_inserted('Ghost.fseq', null, 1, 200);
+lh_tick($S, $t++, $io);
+$cur->status = vote_status_inserted('Ghost.fseq', null, 185, 15);
+lh_tick($S, $t++, $io);
+lh_tick($S, $t++, $io);
+same($commands, array(array('Show', 9)), 'repeat: a stacked vote for row 1 is next anyway too');
+same(array_slice($results(), -1), array('r-5:queued'), 'repeat: and reported as queued');
+
+// Paused and resumed during the intro, after its song was queued: the same item going on is not a new song.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 1, 100);
+lh_tick($S, $t++, $io);
+$n = count($votes);
+$cur->status['status_name'] = 'paused';
+lh_tick($S, $t += 5, $io);
+$cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 6, 95);
+lh_tick($S, $t += 5, $io);
+lh_tick($S, $t += 5, $io);
+same(count($votes), $n, 'pause: no result and no round after resuming the intro');
+check($S['vote']['queued']['name'] === 'Ghost.fseq' && $S['vote']['inWinner'] === true && $S['vote']['showPos'] === 1, 'pause: the song stays queued, inWinner and showPos are kept');
+$cur->status = vote_status_inserted('Ghost.fseq', null, 1, 100);
+lh_tick($S, $t += 5, $io);
+lh_tick($S, $t += 5, $io);
+same($results(), array('r-2:queued', 'r-2:played'), 'pause: played when the song starts');
+// And while the intro still waits: the song before it going on after a pause does not end the chain.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$cur->status['status_name'] = 'paused';
+lh_tick($S, $t++, $io);
+$cur->status['status_name'] = 'playing';
+lh_tick($S, $t++, $io);
+check($S['vote']['chain'] !== null && $results() === array('r-2:queued'), 'pause: the chain outlives a pause in the song before the intro');
+
+// No answer from FPP is not a refusal: FPP may have taken the command (0 here: it hangs up without answering). A real answer
+// other than 200 is one, and so is a connection FPP refused, which never reached it. (Nothing listens on port 1.)
+same(LightHunt\lh_fpp_insert_next('Show', 8), false, 'insert: a refused connection is not queued');
+foreach (array(0 => true, 200 => true, 400 => false, 500 => false) as $code => $want) {
+    $proc = proc_open(array(PHP_BINARY, '-r', '$s = stream_socket_server("tcp://127.0.0.1:0"); echo stream_socket_get_name($s, false), "\n"; $c = stream_socket_accept($s, 10); fread($c, 8192); ' . ($code ? '' : 'exit; ') . 'fwrite($c, "HTTP/1.1 ' . $code . ' X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); fclose($c);'), array(1 => array('pipe', 'w')), $pipes);
+    putenv('LIGHTHUNT_FPP_URL=http://' . trim(fgets($pipes[1])));
+    same(LightHunt\lh_fpp_insert_next('Show', 8), $want, "insert: FPP answering $code");
+    proc_close($proc);
+}
+putenv('LIGHTHUNT_FPP_URL=http://127.0.0.1:1');
+
+// A refused pairing (401) ends the chain and the fast polls at once.
+intro_fresh($S, $votes, $commands, $t);
+intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
+$cur->reply = array('code' => 401, 'json' => null, 'retryAfter' => null);
+$log = (string) @file_get_contents(lh_log_file());
+lh_tick($S, $t += 30, $io);
+file_put_contents(lh_log_file(), $log); // the end of this file counts how often a 401 was logged, without this one
+check($S['vote']['chain'] === null && $S['vote']['results'] === array(), '401: the chain is dropped and nothing is owed');
+same(LightHunt\lh_poll_seconds($S, $t), 5, '401: back to 5 second polls at once');
+$cur->reply = $votingOn;
+
+// Paired again to another display: the old pairing's chain, queued winner and owed results are dropped.
+foreach (array('Intro - Ghost.fseq', null) as $introName) {
+    intro_fresh($S, $votes, $commands, $t);
+    $vc->result = array('code' => 0, 'json' => null, 'retryAfter' => null);
+    intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', $introName);
+    check(count($S['vote']['results']) === 1, 'new pairing: a result is owed on the old one');
+    $vc->result = array('code' => 200, 'json' => array('ok' => true, 'paused' => false), 'retryAfter' => null);
+    $votes = array();
+    pair('lhr_' . str_repeat('z', 43));
+    $cur->status = vote_status_inserted('Intro - Ghost.fseq', null, 1, 10);
+    lh_tick($S, $t += 30, $io);
+    lh_tick($S, $t += 30, $io);
+    check($S['vote']['chain'] === null && $S['vote']['queued'] === null, 'new pairing: no chain and no queued winner');
+    if ($introName) {
+        check($S['vote']['inWinner'] === true && $S['vote']['showPos'] === 1, 'new pairing: the inserted intro is still known as inserted, so the next vote finds the show row');
+    }
+    same($results(), array(), 'new pairing: nothing about the old round is sent with the new key');
+    same(LightHunt\lh_poll_seconds($S, $t), 5, 'new pairing: 5 second polls');
+    pair($KEY);
+}
+$vc->claim = array('code' => 200, 'json' => array('status' => 'no_votes'), 'retryAfter' => null);
+
 @unlink(lh_file('voting.json'));
 unpair();
 
@@ -973,7 +1426,7 @@ unpair();
 
 // The heartbeat leaves room for two lost posts before Light Hunt calls the sender stale (60 s).
 same(\LightHunt\LH_HEARTBEAT_SECONDS, 20, 'heartbeat is 20 seconds');
-same(LH_VERSION, '0.6.0', 'plugin version');
+same(LH_VERSION, '0.7.0', 'plugin version');
 
 // Intervals run on the monotonic clock: a wall clock that steps back (NTP on a Pi with no RTC) changes nothing.
 pair($KEY);

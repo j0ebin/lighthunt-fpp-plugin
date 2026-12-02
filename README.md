@@ -36,7 +36,9 @@ While both are on, the poller:
 2. Opens a round (`POST /api/relay/vote/round`) once a song of 60 seconds or more is playing with over 30 seconds left.
 3. Claims the winner (`POST /api/relay/vote/claim`) with 20 seconds left.
 4. Runs FPP's own `Insert Playlist After Current` command for that one entry (`POST /api/command`, args `[playlist, n, n, "false"]`). If the winner already plays next, it inserts nothing. The playing song is never cut off.
-5. Reports `queued`, `rejected` or `missing`, then `played` or `not_played` when the next song starts (`POST /api/relay/vote/result`).
+5. Reports `queued`, `rejected` or `missing`, then `played` or `not_played` when the next song starts (`POST /api/relay/vote/result`). No answer from FPP to the insert counts as `queued`, since FPP may have taken it; what plays next settles it.
+
+If the owner bound a short intro to the song in Show tools, the claim reply carries it: the plugin queues the intro, then queues the song as soon as the intro starts (so it plays right after the intro), and reports `played` when the song starts. It polls every second while an intro waits to start. If the intro is not in the playlist or FPP refuses it, the song plays alone. A poller restart during an intro drops the song that should have followed it.
 
 It skips shuffled playlists: FPP 10 says so in its status, FPP 7, 8 and 9 only in the playlist file, so the plugin reads both. These are the same endpoints the Light-O-Rama Relay uses. The plugin page shows the state: off, waiting for Light Hunt, shuffled, turn it on in Show tools, paused, or live. Turning the switch off stops it within one poll; unpairing also removes the switch file `voting.json`.
 
@@ -108,7 +110,7 @@ The **Send feedback** card on the plugin page posts to `https://lightshunt.com/a
   "message": "What you typed",
   "email": "only if you typed one",
   "context": {
-    "pluginVersion": "0.6.0",
+    "pluginVersion": "0.7.0",
     "fppVersion": "10.2",
     "fppBranch": "master",
     "phpVersion": "8.2.12",

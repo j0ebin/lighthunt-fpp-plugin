@@ -2,7 +2,7 @@
 /**
  * Light Hunt background poller. Started by scripts/postStart.sh, stopped by scripts/preStop.sh.
  *
- * Every 5 seconds it reads Falcon Player's local status. When the song changes, and at least every
+ * Every 5 seconds (every second while a winner's intro waits to start) it reads Falcon Player's local status. When the song changes, and at least every
  * 20 seconds, it posts what is playing to Light Hunt. It runs as its own process, so a slow or
  * missing network can never hold up fppd. Until you pair it, it only waits.
  *
@@ -18,8 +18,8 @@ use function LightHunt\lh_file;
 use function LightHunt\lh_log;
 use function LightHunt\lh_new_state;
 use function LightHunt\lh_orphaned;
+use function LightHunt\lh_poll_seconds;
 use function LightHunt\lh_safe_tick;
-use const LightHunt\LH_POLL_SECONDS;
 use const LightHunt\LH_VERSION;
 
 if (PHP_SAPI !== 'cli') {
@@ -88,5 +88,7 @@ while (!lh_orphaned(__FILE__)) {
         }
         $doctorError = $e->getMessage();
     }
-    sleep(LH_POLL_SECONDS);
+    // 5 seconds, or 1 while a winner's intro waits to start. Reports to Light Hunt
+    // run on the monotonic clock and never retry sooner than 5 seconds, so a faster poll sends no more.
+    sleep(lh_poll_seconds($state, $mono));
 }
