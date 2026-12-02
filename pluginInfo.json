@@ -103,21 +103,21 @@
 			"minFPPVersion": "7.0",
 			"maxFPPVersion": "7.99",
 			"branch": "fpp7",
-			"sha": "d2026c4a000d92c8f90cd4552053a04c57a00ea4",
+			"sha": "a8da005a665046dfb17007690a656ada6e4d8a48",
 			"allowUpdates": 0
 		},
 		{
 			"minFPPVersion": "8.0",
 			"maxFPPVersion": "8.99",
 			"branch": "fpp8",
-			"sha": "d2026c4a000d92c8f90cd4552053a04c57a00ea4",
+			"sha": "a8da005a665046dfb17007690a656ada6e4d8a48",
 			"allowUpdates": 0
 		},
 		{
 			"minFPPVersion": "9.0",
 			"maxFPPVersion": "9.99",
 			"branch": "fpp9",
-			"sha": "d2026c4a000d92c8f90cd4552053a04c57a00ea4",
+			"sha": "a8da005a665046dfb17007690a656ada6e4d8a48",
 			"allowUpdates": 0
 		},
 		{
