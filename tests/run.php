@@ -28,6 +28,9 @@ $checks = 0;
 function check($ok, $label)
 {
     global $failures, $checks;
+    if (!is_string($label)) {
+        throw new InvalidArgumentException('check expects the condition first and the description second');
+    }
     $checks++;
     if (!$ok) {
         $failures++;
@@ -373,6 +376,8 @@ same(lh_vote_next_position(pl_status(4, 8), $showPl), 5, 'next position follows 
 same(lh_vote_next_position(pl_status(7, 8, 1), $showPl), 2, 'next position loops the main section on repeat');
 same(lh_vote_next_position(pl_status(8, 8), $showPl), null, 'nothing after the last item');
 
+require __DIR__ . '/audience.php';
+
 /* ---------- Song voting: the loop ---------- */
 
 function vote_status($seq, $media, $played, $left, $index, $random = 0)
@@ -428,7 +433,7 @@ same(count($votes[0]['body']['items']), 4, 'voting: list carries the four main s
 same($votes[0]['key'], $KEY, 'voting: calls use the pairing key');
 same($votes[1]['body']['durationSeconds'], 210, 'voting: round carries the song length');
 check(strpos($votes[1]['body']['instance'], 'fpp-') === 0, 'voting: round carries a per-song instance');
-same(lh_read_json('status.json')['voting'], 'live', 'voting: page says live');
+same(lh_read_json('status.json')['voting'], 'checking', 'voting: confirm song length before announcing a ballot');
 
 // No claim before 20 seconds are left, no second round, no second list.
 $cur->status = vote_status('Carol of the Bells.fseq', 'Carol of the Bells.mp3', 185, 25, 2);
@@ -729,6 +734,7 @@ function intro_claim(&$S, &$t, $seq, $media, $index, $winner, $intro, $count = 1
 }
 function intro_fresh(&$S, &$votes, &$commands, &$t)
 {
+    @unlink(lh_file('handoff.json'));
     $S = lh_new_state();
     $votes = array();
     $commands = array();
@@ -1100,6 +1106,8 @@ foreach (array(0 => true, 200 => true, 400 => false, 500 => false) as $code => $
 }
 putenv('LIGHTHUNT_FPP_URL=http://127.0.0.1:1');
 
+require __DIR__ . '/recovery.php';
+
 // A refused pairing (401) ends the chain and the fast polls at once.
 intro_fresh($S, $votes, $commands, $t);
 intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
@@ -1108,6 +1116,7 @@ $log = (string) @file_get_contents(lh_log_file());
 lh_tick($S, $t += 30, $io);
 file_put_contents(lh_log_file(), $log); // the end of this file counts how often a 401 was logged, without this one
 check($S['vote']['chain'] === null && $S['vote']['results'] === array(), '401: the chain is dropped and nothing is owed');
+same(lh_read_json('handoff.json'), null, '401: the pending handoff is removed');
 same(LightHunt\lh_poll_seconds($S, $t), 5, '401: back to 5 second polls at once');
 $cur->reply = $votingOn;
 
@@ -1426,7 +1435,7 @@ unpair();
 
 // The heartbeat leaves room for two lost posts before Light Hunt calls the sender stale (60 s).
 same(\LightHunt\LH_HEARTBEAT_SECONDS, 20, 'heartbeat is 20 seconds');
-same(LH_VERSION, '0.7.0', 'plugin version');
+same(LH_VERSION, '1.0.0', 'plugin version');
 
 // Intervals run on the monotonic clock: a wall clock that steps back (NTP on a Pi with no RTC) changes nothing.
 pair($KEY);
@@ -1973,12 +1982,66 @@ $dcfg = $tmp . '/design-config';
 file_put_contents($dcfg . '/model-overlays.json', json_encode(array('models' => array(array('Name' => 'Arch', 'StartChannel' => 1, 'ChannelCount' => 150)))));
 copy(__DIR__ . '/fixtures/doctor/co-universes.json', $dcfg . '/co-universes.json');
 $dc = LightHunt\lh_doctor_design_config($dcfg);
-check('design config reads model overlays', $dc['overlays']['models'][0]['Name'] === 'Arch');
-check('design config reads universes', is_array($dc['universes']['channelOutputs']));
-check('design config lists four other output files, null when missing', count($dc['others']) === 4 && $dc['others'][0] === null);
+check($dc['overlays']['models'][0]['Name'] === 'Arch', 'design config reads model overlays');
+check(is_array($dc['universes']['channelOutputs']), 'design config reads universes');
+check(count($dc['others']) === 4 && $dc['others'][0] === null, 'design config lists four other output files, null when missing');
 $dc = LightHunt\lh_doctor_design_config($dcfg . '/nope');
-check('design config is all null with no config folder', $dc['overlays'] === null && $dc['universes'] === null);
-check('status page inlines the engine bundle', strpos(file_get_contents(__DIR__ . '/../status.php'), "readfile(__DIR__ . '/js/showdoctor.js')") !== false && is_file(__DIR__ . '/../js/showdoctor.js'));
+check($dc['overlays'] === null && $dc['universes'] === null, 'design config is all null with no config folder');
+check(strpos(file_get_contents(__DIR__ . '/../status.php'), "readfile(__DIR__ . '/js/showdoctor.js')") !== false && is_file(__DIR__ . '/../js/showdoctor.js'), 'status page inlines the engine bundle');
+
+/* ---------- Schedule sync ---------- */
+
+same(LightHunt\lh_fpp_schedule_days(array('day' => 7)), array(true, true, true, true, true, true, true), 'day 7 maps to everyday');
+same(LightHunt\lh_fpp_schedule_days(array('day' => 8)), array(false, true, true, true, true, true, false), 'day 8 maps to Mon-Fri');
+same(LightHunt\lh_fpp_schedule_days(array('day' => 13)), array(false, false, false, false, false, true, true), 'day 13 maps to Fri-Sat');
+same(LightHunt\lh_fpp_schedule_days(array('day' => 14)), null, 'odd days skipped cleanly');
+same(LightHunt\lh_fpp_schedule_days(array('dayMask' => 65)), array(true, false, false, false, false, false, true), 'dayMask bitmask Sun+Sat');
+same(LightHunt\lh_fpp_schedule_days(array('day' => 128 + 32 + 64)), array(false, false, false, false, false, true, true), 'day >= 128 bitmask Fri+Sat');
+
+same(LightHunt\lh_fpp_schedule_time('SunSet', -15), array('type' => 2, 'offset' => '-00:15:00', 'clock' => '00:00:00'), 'SunSet with negative offset');
+same(LightHunt\lh_fpp_schedule_time('22:00:00', 0), array('type' => 0, 'offset' => '00:00:00', 'clock' => '22:00:00'), 'clock time');
+same(LightHunt\lh_fpp_schedule_time('CivilDusk', 10), array('type' => 4, 'offset' => '00:10:00', 'clock' => '00:00:00'), 'CivilDusk with positive offset');
+same(LightHunt\lh_fpp_schedule_time('nope', 0), null, 'unknown time returns null');
+
+$schedFixture = json_decode((string) file_get_contents(__DIR__ . '/fixtures/doctor/schedule.json'), true);
+$schedPayload = LightHunt\lh_fpp_schedule_payload($schedFixture);
+check(preg_match('/^[0-9a-f]{64}$/', $schedPayload['hash']) === 1, 'schedule payload hash is 64 hex chars');
+same(count($schedPayload['shows']), 1, 'disabled schedule entry is ignored');
+same($schedPayload['shows'][0]['name'], 'Christmas Show', 'enabled playlist name kept');
+same($schedPayload['shows'][0]['entries'][0]['StartTimeType'], 2, 'SunSet maps to StartTimeType 2');
+same($schedPayload['shows'][0]['entries'][0]['EndTime'], '22:00:00', 'EndTime preserved');
+same($schedPayload['shows'][0]['entries'][0]['Sunday'], true, 'Everyday sets Sunday true');
+
+// Schedule sync toggle + tick behavior
+$unpairedSched = lighthuntfpppluginScheduleSyncSet(array('enabled' => true));
+check($unpairedSched['ok'] === false, 'schedule sync refuses while unpaired');
+
+pair($KEY);
+$schedSent = array();
+$schedIo = array(
+    'schedule' => function () use ($schedFixture) {
+        return $schedFixture;
+    },
+    'post' => function ($path, $body, $key) use (&$schedSent) {
+        $schedSent[] = array('path' => $path, 'body' => $body, 'key' => $key);
+        return array('code' => 200, 'json' => array('ok' => true));
+    },
+);
+$SS = LightHunt\lh_schedule_new_state();
+LightHunt\lh_schedule_tick($SS, 1700000000, 100, $schedIo);
+same(count($schedSent), 0, 'schedule sync off by default sends nothing');
+
+$enabledSched = lighthuntfpppluginScheduleSyncSet(array('enabled' => true));
+check($enabledSched['ok'] === true && LightHunt\lh_schedule_sync_enabled() === true, 'schedule sync turns on when paired');
+LightHunt\lh_schedule_tick($SS, 1700000010, 110, $schedIo);
+same(count($schedSent), 1, 'schedule sync posts once when enabled');
+same($schedSent[0]['path'], '/api/relay/schedule', 'posts to /api/relay/schedule');
+LightHunt\lh_schedule_tick($SS, 1700000700, 800, $schedIo);
+same(count($schedSent), 1, 'unchanged schedule does not resend after 10 minutes');
+LightHunt\lh_schedule_tick($SS, 1700090000, 86600, $schedIo);
+same(count($schedSent), 2, 'daily refresh resends after 24 hours');
+lighthuntfpppluginUnpair();
+check(LightHunt\lh_schedule_sync_enabled() === false, 'unpair removes schedule sync opt-in');
 
 /* ---------- Log never holds a key ---------- */
 

@@ -20,6 +20,8 @@ use function LightHunt\lh_new_state;
 use function LightHunt\lh_orphaned;
 use function LightHunt\lh_poll_seconds;
 use function LightHunt\lh_safe_tick;
+use function LightHunt\lh_schedule_new_state;
+use function LightHunt\lh_schedule_tick;
 use const LightHunt\LH_VERSION;
 
 if (PHP_SAPI !== 'cli') {
@@ -35,7 +37,7 @@ if (lh_orphaned(__FILE__)) {
 // One poller at a time. The lock goes away with the process, so a crash never leaves a stale one.
 $lockPath = lh_file('daemon.lock');
 // 'c' creates the file. If an earlier poller made it as another user, a read-only handle still holds the lock.
-$lock = @fopen($lockPath, 'c') ?: @fopen($lockPath, 'r');
+$lock = @fopen($lockPath, 'ce') ?: @fopen($lockPath, 're');
 if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
     exit(0);
 }
@@ -70,15 +72,43 @@ $doctorIo = array(
     'post' => 'LightHunt\\lh_post_json',
 );
 
+$scheduleIo = array(
+    'schedule' => 'LightHunt\\lh_fpp_schedule_read',
+    'post' => 'LightHunt\\lh_post_json',
+);
+
 $state = lh_new_state();
 $doctor = lh_doctor_new_state();
+$schedule = lh_schedule_new_state();
 $doctorError = null;
+$scheduleError = null;
+$voice = null;
+$sign = null;
 while (!lh_orphaned(__FILE__)) {
     // Wall time is for what the owner reads. Every interval runs on the monotonic clock, because a Pi
     // with no clock chip steps its wall clock (sometimes backwards) when NTP first answers.
     // (hrtime is a float on a 32-bit Pi, so divide rather than intdiv.)
     $mono = (int) (hrtime(true) / 1e9);
     lh_safe_tick($state, time(), $io, $mono);
+    // Run the renderer separately. Model reads and writes must never delay an intro.
+    if ($sign && !proc_get_status($sign)['running']) {
+        proc_close($sign);
+        $sign = null;
+    }
+    if (!$sign && function_exists('proc_open') && !file_exists(lh_file('stopped'))
+        && (is_file(lh_file('matrix-lease.json')) || !empty(\LightHunt\lh_read_json('matrix.json')['mode']))) {
+        $sign = @proc_open(array(PHP_BINARY, __DIR__ . '/matrix-run.php', (string) getmypid()),
+            array(0 => array('file', '/dev/null', 'r'), 1 => STDOUT, 2 => STDERR), $pipes);
+    }
+    // Keep slot discovery and audio requests out of the playlist timing path.
+    if ($voice && !proc_get_status($voice)['running']) {
+        proc_close($voice);
+        $voice = null;
+    }
+    if (!$voice && function_exists('proc_open') && !is_file(lh_file('stopped')) && \LightHunt\lh_voice_enabled()) {
+        $voice = @proc_open(array(PHP_BINARY, __DIR__ . '/voice-run.php', (string) getmypid()),
+            array(0 => array('file', '/dev/null', 'r'), 1 => STDOUT, 2 => STDERR), $pipes);
+    }
     try {
         lh_doctor_tick($doctor, time(), $mono, $doctorIo);
     } catch (\Throwable $e) {
@@ -87,6 +117,14 @@ while (!lh_orphaned(__FILE__)) {
             lh_log('Show doctor error: ' . $e->getMessage());
         }
         $doctorError = $e->getMessage();
+    }
+    try {
+        lh_schedule_tick($schedule, time(), $mono, $scheduleIo);
+    } catch (\Throwable $e) {
+        if ($scheduleError !== $e->getMessage()) {
+            lh_log('Schedule sync error: ' . $e->getMessage());
+        }
+        $scheduleError = $e->getMessage();
     }
     // 5 seconds, or 1 while a winner's intro waits to start. Reports to Light Hunt
     // run on the monotonic clock and never retry sooner than 5 seconds, so a faster poll sends no more.

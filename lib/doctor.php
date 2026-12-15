@@ -716,3 +716,25 @@ function lh_doctor_tick(&$D, $now, $mono, $io)
     $doc = call_user_func($io['check'], $now);
     lh_doctor_send($doc, $io['post']);
 }
+
+// Local only. No sign configuration or model names go into the website report.
+function lh_doctor_sign($cfg, $models, $status, $now)
+{
+    if (!$cfg) return 'Tune To is off. Choose a dedicated model on the Tune To tab.';
+    if (!empty($cfg['error'])) return $cfg['error'];
+    if (!empty($models['error'])) return $models['error'];
+    foreach ($models['models'] as $model) {
+        if ($model['name'] !== $cfg['model']) continue;
+        if ($model['error']) return $model['error'];
+        if ($model['width'] !== $cfg['width'] || $model['height'] !== $cfg['height']) {
+            return 'The model dimensions changed. Choose the model again.';
+        }
+        $frame = lh_sign_frame($cfg, array('kind'=>'station'));
+        if ($frame['warning']) return $frame['warning'];
+        if (!empty($cfg['mode']) && !empty(lh_sign_scene($cfg, $status, $now)['local'])) {
+            return 'The report is stale or offline. The sign can show the station only.';
+        }
+        return 'The layout fits ' . $model['name'] . '. ' . lh_sign_state()['message'];
+    }
+    return 'The assigned model is missing. Choose another on the Tune To tab.';
+}

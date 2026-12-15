@@ -11,8 +11,12 @@
 
 namespace LightHunt;
 
+require_once __DIR__ . '/audience.php';
+require_once __DIR__ . '/show.php';
+require_once __DIR__ . '/announcements.php';
+
 const LH_REPO = 'lighthunt-fpp-plugin';
-const LH_VERSION = '0.7.0';
+const LH_VERSION = '1.0.0';
 const LH_KEY_RE = '/^lhr_[A-Za-z0-9_-]{43}$/';
 // Light Hunt calls a sender stale after 60 seconds (STALE_MS in api/_relay.ts), so this leaves room for two lost posts.
 const LH_HEARTBEAT_SECONDS = 20;
@@ -90,6 +94,7 @@ function lh_status_path()
 
 function lh_file($name)
 {
+    if (in_array($name, array('matrix-lease.json','matrix-live.json','support.json'), true)) return lh_status_path() . '.' . $name;
     return $name === 'status.json' ? lh_status_path() : lh_data_dir() . '/' . $name;
 }
 
@@ -649,6 +654,7 @@ function lh_new_state()
         'lastStatusBody' => null, 'lastStatusAt' => 0, 'badSig' => null, 'reason' => null,
         'lastPlayed' => null, 'dropSeen' => false, 'restartPending' => false, 'notice' => null, 'lastError' => null,
         'playlistName' => null, 'playlistAt' => 0, 'playlist' => null,
+        'audience' => null, 'currentTitle' => null, 'intermission' => false,
         'votingFlag' => 'off', 'vote' => lh_vote_state(),
     );
 }
@@ -720,16 +726,20 @@ function lh_tick(&$S, $now, $io, $mono = null)
         }
     }
 
+    $report = lh_build_report($fpp);
     if ($cfg['key'] !== $S['key']) {
         // A new pairing: say hello right away.
         $S['key'] = $cfg['key'];
+        $S['show'] = null;
+        @unlink(lh_file('support.json'));
         $S['sig'] = null;
         $S['fails'] = 0;
         $S['nextTry'] = 0;
         lh_vote_forget($S['vote']);
+        lh_handoff_restore($S['vote'], $cfg, $fpp, $mono);
     }
+    lh_handoff_expire($S['vote'], $report, $mono);
 
-    $report = lh_build_report($fpp);
     // A winner's intro can be a few seconds long, so queue the song behind it before anything slow: the tags, the
     // report and the owed results below can each hold this tick for seconds. File names are enough, no tags needed.
     $followed = $S['vote']['chain'] !== null;
@@ -807,9 +817,24 @@ function lh_tick(&$S, $now, $io, $mono = null)
         }
     }
 
+    if ($sig !== $S['sig'] || $S['restartPending'] || $hold || $S['lastOk'] === false) {
+        $S['audience'] = null;
+        $S['currentTitle'] = null;
+        $S['intermission'] = false;
+    }
     if ($due) {
+        if (lh_voting_enabled()) $report['audienceVersion'] = 1;
+        $report['supportVersion'] = $report['state'] === 'playing' && lh_voice_support_enabled() ? 1 : 0;
         $r = call_user_func($io['post'], $cfg['key'], lh_encode_report($report));
         $code = $r['code'];
+        // The web server can only acknowledge a tip. A local rule selects the recording.
+        $event = $report['supportVersion'] && $code === 200 && ($r['json']['ok'] ?? null) === true
+            ? lh_voice_event($r['json']['support'] ?? null, $mono) : null;
+        if ($event && (lh_config()['key'] ?? null) === $cfg['key']) {
+            lh_write_json('support.json', array('pair'=>lh_handoff_pair($cfg), 'event'=>$event));
+        } else {
+            @unlink(lh_file('support.json'));
+        }
         // Light Hunt answers {"ok": true, ...} on success. A bare 200 is not enough: a proxy or login page also says 200.
         if ($code === 200 && isset($r['json']['ok']) && $r['json']['ok'] === true) {
             if ($S['lastOk'] === false) {
@@ -824,11 +849,15 @@ function lh_tick(&$S, $now, $io, $mono = null)
             $S['badSig'] = null;
             $S['restartPending'] = false;
             $S['viewers'] = isset($r['json']['viewers']) ? (int) $r['json']['viewers'] : null;
+            $S['audience'] = lh_audience($r['json'], $mono);
+            $S['currentTitle'] = lh_public_title($r['json']['song']['title'] ?? null);
+            $S['intermission'] = ($r['json']['intermission'] ?? false) === true;
             // Song voting as the owner set it on Light Hunt: on, paused, or off (absent).
             $S['votingFlag'] = isset($r['json']['voting']) && $r['json']['voting'] === true ? 'open'
                 : (isset($r['json']['votingPaused']) && $r['json']['votingPaused'] === true ? 'paused' : 'off');
         } elseif ($code === 401) {
             $S['rejected'] = $cfg['key'];
+            lh_handoff_clear($S['vote']);
             lh_vote_forget($S['vote']); // nothing is followed from here on, so a waiting intro must not keep the fast polls going
             lh_log('Light Hunt no longer accepts this pairing (the owner unpaired it). Pair again from the plugin page.');
         } elseif ($code === 429) {
@@ -861,15 +890,28 @@ function lh_tick(&$S, $now, $io, $mono = null)
     // winner's intro and song: queueing those needs only FPP. A refused pairing (401) ends all of it.
     $voting = lh_vote_tick($S, $fpp, $report, $cfg['key'], $io, $mono, $S['rejected'] !== $cfg['key'] && $S['lastOk'] !== false, $followed);
 
+    $display = lh_voting_display($S, $voting, $report, $mono);
+    $S['show'] = lh_show_phase($fpp, $report, $S['intermission'], $S['show'] ?? null, $now, lh_show_zone());
+    $V = $S['vote'];
     $doc = array(
         'result' => $S['rejected'] === $cfg['key'] ? 'revoked' : ($S['lastOk'] === false ? 'offline' : 'ok'),
         'state' => $report['state'],
-        'song' => isset($report['mediaTitle']) ? $report['mediaTitle']
-            : (isset($report['mediaFilename']) ? $report['mediaFilename'] : (isset($report['name']) ? $report['name'] : null)),
+        'song' => $S['intermission'] ? 'Intermission' : ($S['currentTitle'] ?? $report['mediaTitle'] ?? $report['mediaFilename'] ?? $report['name'] ?? null),
+        'upNext' => lh_up_next_title($S, $report, $display),
         'lastReportAt' => $S['lastReportAt'],
         'viewers' => $S['viewers'],
         'reason' => $S['lastOk'] === false ? $S['reason'] : null,
-        'voting' => $voting,
+        'voting' => $display,
+        'signUntil' => $S['lastOk'] === true ? $S['sentAt'] + 30 : 0,
+        'signDisplay' => $cfg['displayId'] ?? null,
+        'show' => $S['show'],
+        'signTitle' => $S['currentTitle'] ?? $V['playedTitle'] ?? $report['mediaTitle'] ?? null,
+        'signNext' => ($V['chain'] || $V['queued']) ? $V['winnerTitle'] : ($report['upNext'][0]['mediaTitle'] ?? null),
+        'intro' => !empty($V['chain']['playing']) || !empty($V['queued']['chained']),
+        'winnerUntil' => $V['winnerUntil'] ?? null,
+        'playedTitle' => $V['playedTitle'] ?? null,
+        'intermission' => $S['intermission'],
+        'votingUntil' => lh_voting_deadline($S, $display, $report, $mono),
     );
     lh_write_status_if_needed($S, $now, $doc, $mono);
 }
@@ -886,14 +928,13 @@ function lh_voting_enabled()
 function lh_vote_state()
 {
     return array(
-        'sig' => null, 'played' => null, 'instance' => null,
+        'winnerTitle' => null, 'sig' => null, 'played' => null, 'instance' => null,
         'catalogFor' => null, 'catalogAt' => 0, 'catalogTry' => 0, 'catalogCount' => null,
         'roundId' => null, 'openDone' => false, 'openTry' => 0, 'claimed' => false,
         'queued' => null, 'inserted' => false, 'inWinner' => false, 'showPos' => null, 'showRepeat' => 0, 'dropSeen' => false,
         'openLen' => null, 'shortSeen' => false, // the length this round opened with, until a later poll bears it out
-        // A winner with an intro: {roundId, song, intro, at, playing}. Lost if the poller restarts mid-intro (a known
-        // limit: Light Hunt expires that round, and the song simply does not follow its intro that once).
-        'chain' => null,
+        // A winner with an intro. The handoff records the last insert across poller restarts.
+        'chain' => null, 'handoff' => null, 'pair' => null,
         'results' => array(), 'nextTry' => 0,
     );
 }
@@ -904,12 +945,16 @@ function lh_vote_state()
  */
 function lh_vote_forget(&$V)
 {
+    $V['winnerTitle'] = null;
+    $V['winnerUntil'] = $V['playedTitle'] = null;
     if ($V['chain'] !== null && empty($V['chain']['playing'])) {
         $V['queued'] = array('roundId' => null, 'name' => $V['chain']['intro']);
     } elseif ($V['queued'] !== null) {
         $V['queued'] = array('roundId' => null, 'name' => $V['queued']['name']);
     }
     $V['chain'] = null;
+    $V['handoff'] = null;
+    $V['pair'] = null;
     $V['results'] = array();
 }
 
@@ -1025,6 +1070,7 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
     }
 
     if ($newSong) {
+        $V['winnerUntil'] = $V['playedTitle'] = null;
         $here = array(isset($report['name']) ? $report['name'] : null, isset($report['mediaFilename']) ? $report['mediaFilename'] : null);
         $chain = $V['chain'];
         $V['chain'] = null;
@@ -1035,6 +1081,7 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
         if ($V['queued'] !== null) {
             // The first song after a queued winner is the winner, or the show went another way.
             $won = in_array($V['queued']['name'], $here, true);
+            if ($won && $V['queued']['roundId'] !== null) lh_winner_started($V, $mono);
             lh_vote_owe($V, $V['queued']['roundId'], $won ? 'played' : 'not_played', $mono);
             $V['inWinner'] = $won && $V['inserted'];
             $V['queued'] = null;
@@ -1047,6 +1094,7 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
             } else {
                 // The song itself, or anything else: the chain is over. Only the song counts as played.
                 $won = in_array($chain['song'], $here, true);
+                if ($won && $chain['roundId'] !== null) lh_winner_started($V, $mono);
                 lh_vote_owe($V, $chain['roundId'], $won ? 'played' : 'not_played', $mono);
             }
         }
@@ -1156,6 +1204,11 @@ function lh_vote_tick(&$S, $fpp, $report, $key, $io, $mono, $online = true, $fol
         return $S['votingFlag'] === 'paused' ? 'paused' : 'setup';
     }
 
+    if ($S['intermission']) {
+        $V['roundId'] = null;
+        return 'intermission';
+    }
+
     // For one poll at a song change FPP can show the new item with the old one's length (seen on a Pi 4, FPP 10.2,
     // 2026-11-29), so a 12 second intro got a ballot. Claiming it would play its winner between the intro and the
     // song behind it. So until a poll bears out the length the round opened with, one far shorter holds the claim
@@ -1179,11 +1232,12 @@ function lh_vote_tick(&$S, $fpp, $report, $key, $io, $mono, $online = true, $fol
             $V['openDone'] = true;
         } else {
             $title = isset($report['mediaTitle']) ? $report['mediaTitle'] : (isset($report['name']) ? $report['name'] : (isset($report['mediaFilename']) ? $report['mediaFilename'] : ''));
-            $r = call_user_func($io['vote'], '/api/relay/vote/round', array('instance' => $V['instance'], 'currentTitle' => $title, 'durationSeconds' => $duration)
+            $r = call_user_func($io['vote'], '/api/relay/vote/round', array('audienceVersion' => 1, 'instance' => $V['instance'], 'currentTitle' => $title, 'durationSeconds' => $duration)
                 // The name the catalog carries: the title above can be the audio file's tag, which Light Hunt can't match to an intro.
                 + (isset($report['name']) ? array('currentName' => $report['name']) : (isset($report['mediaFilename']) ? array('currentName' => $report['mediaFilename']) : array())), $key);
             if ($r['code'] === 200) {
                 $V['openDone'] = true;
+                $S['audience'] = lh_audience($r['json'], $mono);
                 $V['openLen'] = $duration;
                 $V['shortSeen'] = false;
                 $V['roundId'] = isset($r['json']['roundId']) && is_string($r['json']['roundId']) ? $r['json']['roundId'] : null;
@@ -1200,12 +1254,13 @@ function lh_vote_tick(&$S, $fpp, $report, $key, $io, $mono, $online = true, $fol
     // Near the end of the song, ask for the winner and queue it.
     if ($V['roundId'] !== null && !$V['claimed'] && !$short && $left !== null && $left <= LH_VOTE_CLAIM_LEFT && $mono >= $V['nextTry']) {
         $roundId = $V['roundId'];
-        $r = call_user_func($io['vote'], '/api/relay/vote/claim', array('roundId' => $roundId), $key);
+        $r = call_user_func($io['vote'], '/api/relay/vote/claim', array('audienceVersion' => 1, 'roundId' => $roundId), $key);
         if ($r['code'] === 200) {
             $V['claimed'] = true;
             if (isset($r['json']['status']) && $r['json']['status'] === 'winner' && isset($r['json']['lorName']) && is_string($r['json']['lorName'])) {
                 $intro = isset($r['json']['intro']['lorName']) && is_string($r['json']['intro']['lorName']) && trim($r['json']['intro']['lorName']) !== ''
                     ? $r['json']['intro']['lorName'] : null;
+                $V['winnerTitle'] = lh_public_title($r['json']['winnerTitle'] ?? null);
                 lh_vote_play($S, $fpp, $name, $roundId, $r['json']['lorName'], $io, $mono, $intro);
             }
         } elseif ($r['code'] === 429) {
@@ -1214,7 +1269,7 @@ function lh_vote_tick(&$S, $fpp, $report, $key, $io, $mono, $online = true, $fol
             $V['claimed'] = true; // refused; trying again cannot help
         }
     }
-    return 'live';
+    return 'ready';
 }
 
 /**
@@ -1224,7 +1279,7 @@ function lh_vote_tick(&$S, $fpp, $report, $key, $io, $mono, $online = true, $fol
  * the first item went in (showPos), so "next anyway" is read from that row, with the show's own repeat setting:
  * FPP says repeat is off while an inserted item plays. Never cuts the current item off.
  */
-function lh_vote_enqueue(&$V, $fpp, $playlistName, $playlist, $name, $io)
+function lh_vote_enqueue(&$V, $fpp, $playlistName, $playlist, $name, $io, $chain = null)
 {
     $position = lh_vote_position($playlist, $name);
     if ($position === null) {
@@ -1236,10 +1291,27 @@ function lh_vote_enqueue(&$V, $fpp, $playlistName, $playlist, $name, $io)
     $show['current_playlist']['index'] = $showAt === null ? 0 : $showAt;
     $repeat = isset($fpp['repeat_mode']) ? $fpp['repeat_mode'] : 0;
     $show['repeat_mode'] = $V['inWinner'] ? $V['showRepeat'] : $repeat;
-    if (lh_vote_next_position($show, $playlist) === $position) {
+    // The owner can unpair while FPP is answering the playlist lookup.
+    $cfg = lh_config();
+    if (!$cfg || ($V['pair'] ?? null) !== lh_handoff_pair($cfg)) {
+        return 'rejected';
+    }
+    $next = lh_vote_next_position($show, $playlist) === $position;
+    if ($chain !== null && !lh_handoff_intent($V, $fpp, $playlistName, $playlist, $chain,
+        $chain['playing'] ? 'song' : 'intro', !$next, $showAt, $show['repeat_mode'])) {
+        return 'rejected';
+    }
+    if ($next) {
         return 'next';
     }
-    if (!call_user_func($io['command'], $playlistName, $position)) {
+    try {
+        $accepted = call_user_func($io['command'], $playlistName, $position);
+    } catch (\Throwable $e) {
+        // As with a timeout, FPP may already have accepted the insert. Follow playback.
+        lh_log('No reply to the insert command. Waiting for the next song.');
+        $accepted = true;
+    }
+    if (!$accepted) {
         return 'rejected';
     }
     $V['inserted'] = true;
@@ -1271,12 +1343,14 @@ function lh_vote_play(&$S, $fpp, $playlistName, $roundId, $winner, $io, $mono, $
     }
     $song = trim((string) $winner);
     if ($intro !== null && trim((string) $intro) !== $song) {
-        $res = lh_vote_enqueue($V, $fpp, $playlistName, $playlist, $intro, $io);
+        $chain = array('roundId' => $roundId, 'song' => $song, 'intro' => trim((string) $intro), 'at' => $mono, 'playing' => false);
+        $res = lh_vote_enqueue($V, $fpp, $playlistName, $playlist, $intro, $io, $chain);
         if ($res === 'next' || $res === 'inserted') {
             lh_log('Visitors picked "' . $winner . '"; its intro "' . $intro . '" plays first');
-            $V['chain'] = array('roundId' => $roundId, 'song' => $song, 'intro' => trim((string) $intro), 'at' => $mono, 'playing' => false);
+            $V['chain'] = $chain;
             return lh_vote_owe($V, $roundId, 'queued', $mono);
         }
+        lh_handoff_clear($V);
         lh_log('The intro "' . $intro . '" for "' . $winner . '" ' . ($res === 'missing' ? 'is not in the playlist' : 'was refused by Falcon Player') . '; playing the song alone');
     }
     $res = lh_vote_enqueue($V, $fpp, $playlistName, $playlist, $song, $io);
@@ -1306,7 +1380,13 @@ function lh_vote_chain_song(&$S, $fpp, $playlistName, $io, $mono)
     if ($playlist === null) {
         return;
     }
-    $res = lh_shuffled($fpp, $playlist) ? 'shuffled' : lh_vote_enqueue($V, $fpp, $playlistName, $playlist, $chain['song'], $io);
+    if (!empty($chain['restored']) && !lh_handoff_matches($V['handoff'], $fpp, $playlistName, $playlist, $mono)) {
+        lh_log('The saved intro no longer matches the show. Skipping the insert.');
+        lh_vote_owe($V, $chain['roundId'], 'not_played', $mono);
+        $V['chain'] = null;
+        return;
+    }
+    $res = lh_shuffled($fpp, $playlist) ? 'shuffled' : lh_vote_enqueue($V, $fpp, $playlistName, $playlist, $chain['song'], $io, $chain);
     if ($res === 'shuffled' || $res === 'missing' || $res === 'rejected') {
         lh_log('Not playing the winning song "' . $chain['song'] . '" after its intro (' . $res . ')');
         lh_vote_owe($V, $chain['roundId'], 'not_played', $mono);
@@ -1323,6 +1403,7 @@ function lh_vote_owe(&$V, $roundId, $result, $mono)
         return; // the pairing that round belonged to ended
     }
     $V['results'][] = array('roundId' => $roundId, 'result' => $result, 'at' => $mono);
+    lh_handoff_result($V, $roundId, $result);
     if (count($V['results']) > 20) {
         array_shift($V['results']);
     }
@@ -1344,6 +1425,7 @@ function lh_vote_send_results(&$S, $key, $io, $mono)
             return;
         }
         array_shift($V['results']);
+        lh_handoff_ack($V, $owed);
         if ($r['code'] === 200 && isset($r['json']['paused']) && $r['json']['paused'] === true) {
             if ($S['votingFlag'] !== 'paused') {
                 lh_log('Song voting paused itself: the show did not play the winning song 3 times in a row. Unpause it in Show tools on Light Hunt.');
@@ -1425,3 +1507,6 @@ function lh_pair_url($code)
 
 // Show doctor: the readiness checks behind the plugin page's Show doctor tab.
 require_once __DIR__ . '/doctor.php';
+require_once __DIR__ . '/recovery.php';
+// Schedule sync: opt-in nightly hours sync from FPP's /api/schedule to /api/relay/schedule.
+require_once __DIR__ . '/schedule.php';

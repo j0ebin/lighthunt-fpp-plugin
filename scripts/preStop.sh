@@ -8,6 +8,11 @@
 # Never create the data folder here: after an uninstall it must stay gone.
 [ -d "$DATA_DIR" ] && touch "$DATA_DIR/stopped" 2>/dev/null
 
+# The stopped marker prevents new frames while the renderer releases its model.
+if [ -f "$PLUGIN_DIR/matrix-run.php" ] && [ -d "$DATA_DIR" ]; then
+    FPP_MEDIA_DIR="$MEDIADIR" php "$PLUGIN_DIR/matrix-run.php" release || echo "Check the Tune To model in FPP." >&2
+fi
+
 # Match on the command line, not the PID file: a poller started by the page used to leave no PID.
 PATTERN="$(printf '%s' "$PLUGIN_DIR/lighthunt-daemon.php" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
 PID="$(cat "$DATA_DIR/daemon.lock" 2>/dev/null)"

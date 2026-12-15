@@ -5,6 +5,8 @@
  */
 
 require_once __DIR__ . '/lib/lighthunt.php';
+require_once __DIR__ . '/lib/announcements.php';
+require_once __DIR__ . '/lib/matrix.php';
 
 use function LightHunt\lh_base_url;
 use function LightHunt\lh_cant_save_message;
@@ -31,6 +33,7 @@ use function LightHunt\lh_post_json;
 use function LightHunt\lh_read_json;
 use function LightHunt\lh_reason_key;
 use function LightHunt\lh_reason_text;
+use function LightHunt\lh_schedule_sync_enabled;
 use function LightHunt\lh_start_poller;
 use function LightHunt\lh_text_length;
 use function LightHunt\lh_voting_enabled;
@@ -50,8 +53,14 @@ function getEndpointslighthuntfppplugin()
         array('method' => 'POST', 'endpoint' => 'paircheck', 'callback' => 'lighthuntfpppluginPairCheck'),
         array('method' => 'POST', 'endpoint' => 'unpair', 'callback' => 'lighthuntfpppluginUnpair'),
         array('method' => 'POST', 'endpoint' => 'voting', 'callback' => 'lighthuntfpppluginVoting'),
+        array('method' => 'POST', 'endpoint' => 'schedulesync', 'callback' => 'lighthuntfpppluginScheduleSync'),
         array('method' => 'GET', 'endpoint' => 'feedbackpreview', 'callback' => 'lighthuntfpppluginFeedbackPreview'),
         array('method' => 'POST', 'endpoint' => 'feedback', 'callback' => 'lighthuntfpppluginFeedback'),
+        array('method' => 'GET', 'endpoint' => 'announcements', 'callback' => 'lighthuntfpppluginAnnouncements'),
+        array('method' => 'POST', 'endpoint' => 'announcementsetting', 'callback' => 'lighthuntfpppluginAnnouncementSetting'),
+        array('method' => 'POST', 'endpoint' => 'announce', 'callback' => 'lighthuntfpppluginAnnounce'),
+        array('method' => 'GET', 'endpoint' => 'matrix', 'callback' => 'lighthuntfpppluginMatrix'),
+        array('method' => 'POST', 'endpoint' => 'matrixsetting', 'callback' => 'lighthuntfpppluginMatrixSetting'),
         array('method' => 'GET', 'endpoint' => 'doctor', 'callback' => 'lighthuntfpppluginDoctor'),
         array('method' => 'POST', 'endpoint' => 'doctorrun', 'callback' => 'lighthuntfpppluginDoctorRun'),
         array('method' => 'GET', 'endpoint' => 'doctordesign', 'callback' => 'lighthuntfpppluginDoctorDesign'),
@@ -68,10 +77,13 @@ function lighthuntfpppluginStatus()
     // A status written before the current pairing describes the old key, so ignore it until the poller reports again.
     $pairedAt = $cfg && isset($cfg['pairedAt']) ? (int) strtotime($cfg['pairedAt']) : 0;
     $fresh = $status && isset($status['updatedAt']) && time() - (int) $status['updatedAt'] <= 150 && (int) $status['updatedAt'] >= $pairedAt;
+    $mono = (int) (hrtime(true) / 1e9);
+    $vote = $fresh ? LightHunt\lh_voting_status($status, $running, $mono) : null;
     $out = array(
         'version' => LH_VERSION,
         'paired' => (bool) $cfg,
         'pollerRunning' => $running,
+        'sign' => LightHunt\lh_sign_state(),
         'result' => $fresh ? $status['result'] : null,
         'state' => $fresh && isset($status['state']) ? $status['state'] : null,
         'song' => $fresh && isset($status['song']) ? $status['song'] : null,
@@ -79,7 +91,11 @@ function lighthuntfpppluginStatus()
         'viewers' => $fresh && isset($status['viewers']) ? $status['viewers'] : null,
         'reason' => $fresh && isset($status['reason']) ? lh_reason_text($status['reason'], time()) : null,
         'votingEnabled' => lh_voting_enabled(),
-        'voting' => $fresh && isset($status['voting']) ? $status['voting'] : null,
+        'voting' => $vote,
+        'votingSeconds' => in_array($vote, array('vote', 'request'), true) ? min(25, $status['votingUntil'] - $mono) : 0,
+        'upNext' => $fresh && $running ? ($status['upNext'] ?? null) : null,
+        'scheduleSyncEnabled' => lh_schedule_sync_enabled(),
+        'scheduleSync' => lh_read_json('schedule-status.json'),
         'display' => null,
         'pending' => null,
     );
@@ -229,12 +245,50 @@ function lighthuntfpppluginPairCheckWith($post = null, $status = null)
 function lighthuntfpppluginUnpair()
 {
     @unlink(lh_file('config.json'));
+    LightHunt\lh_sign_locked(function () {
+        @unlink(lh_file('matrix.json'));
+        @unlink(lh_file('matrix-live.json'));
+        return LightHunt\lh_matrix_release();
+    });
     @unlink(lh_file('pending.json'));
     @unlink(lh_file('status.json'));
-    // A later pairing, maybe to another display, starts with voting off again.
+    // A later pairing, maybe to another display, starts with voting and schedule sync off again.
     @unlink(lh_file('voting.json'));
+    @unlink(lh_file('handoff.json'));
+    @unlink(lh_file('announcements.json'));
+    @unlink(lh_file('announcement-last.json'));
+    @unlink(lh_file('voice-history.json'));
+    @unlink(lh_file('support.json'));
+    @unlink(lh_file('schedule.json'));
+    @unlink(lh_file('schedule-status.json'));
     lh_log('Pairing key removed from this device');
     return json(array('ok' => true));
+}
+
+// POST /api/plugin/lighthunt-fpp-plugin/schedulesync  {enabled: true|false}
+function lighthuntfpppluginScheduleSync()
+{
+    $in = json_decode((string) file_get_contents('php://input'), true);
+    return json(lighthuntfpppluginScheduleSyncSet(is_array($in) ? $in : array()));
+}
+
+/** Opt-in switch for syncing FPP's nightly schedule hours to Light Hunt. */
+function lighthuntfpppluginScheduleSyncSet($in)
+{
+    if (!isset($in['enabled']) || !is_bool($in['enabled'])) {
+        return array('ok' => false, 'error' => 'enabled must be true or false');
+    }
+    if ($in['enabled'] && !lh_config()) {
+        return array('ok' => false, 'error' => 'Pair this player with your display first.');
+    }
+    if (!lh_write_json('schedule.json', array('enabled' => $in['enabled'], 'changedAt' => gmdate('c')))) {
+        return array('ok' => false, 'error' => lh_cant_save_message());
+    }
+    if (!$in['enabled']) {
+        @unlink(lh_file('schedule-status.json'));
+    }
+    lh_log($in['enabled'] ? 'Schedule sync turned on in the plugin page' : 'Schedule sync turned off in the plugin page');
+    return array('ok' => true, 'enabled' => $in['enabled']);
 }
 
 // POST /api/plugin/lighthunt-fpp-plugin/voting  {enabled: true|false}
@@ -345,4 +399,28 @@ function lighthuntfpppluginDoctorSettingSet($in)
     }
     lh_log($in['report'] ? 'Show doctor pre-show report turned on' : 'Show doctor pre-show report turned off');
     return array('ok' => true, 'report' => $in['report']);
+}
+
+function lighthuntfpppluginMatrix()
+{
+    $info = LightHunt\lh_matrix_models();
+    $cfg = lh_read_json('matrix.json');
+    $info['doctor'] = LightHunt\lh_doctor_sign($cfg, $info, lh_read_json('status.json'), LightHunt\lh_sign_clock());
+    $info['settings'] = $cfg ? array_intersect_key($cfg, array_flip(array('model','width','height','layout','station','messages','showtimes','beforeMinutes','afterMinutes','darkStart','darkEnd'))) : null;
+    $info['paired'] = (bool) lh_config();
+    $info['sign'] = LightHunt\lh_sign_state();
+    return json($info);
+}
+
+function lighthuntfpppluginMatrixSetting()
+{
+    $type = strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0]));
+    if ($type !== 'application/json' || ($_SERVER['HTTP_X_LIGHTHUNT_MANUAL'] ?? '') !== '1'
+        || !in_array($_SERVER['HTTP_SEC_FETCH_SITE'] ?? 'same-origin', array('same-origin','none'), true)) {
+        return json(array('error'=>'Use the Tune To tab on this player.'));
+    }
+    $in = json_decode((string) file_get_contents('php://input'), true);
+    if (!is_array($in)) return json(array('error'=>'Invalid sign request.'));
+    if (($in['action'] ?? null) === 'preview') return json(LightHunt\lh_sign_change($in));
+    return json(LightHunt\lh_sign_locked(function () use ($in) { return LightHunt\lh_sign_change($in); }));
 }

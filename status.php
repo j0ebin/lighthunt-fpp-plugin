@@ -18,17 +18,55 @@
   <h1 class="h3 mb-3">Light Hunt: show what's playing</h1>
   <p class="text-body-secondary">
     Shows the song Falcon Player is playing on your display page at lightshunt.com.
-    Falcon Player runs your lights as usual. Unless you turn on song voting below, this plugin only reads what is playing.
+    Let visitors choose songs, show your FM station and QR code on a matrix, or play local recordings with Announcement Assistant.
   </p>
 
   <ul class="nav nav-tabs mb-3" role="tablist">
     <li class="nav-item" role="presentation">
-      <button type="button" class="nav-link active" id="lh-tab-main" role="tab" aria-controls="lh-pane-main" aria-selected="true">Now playing</button>
+      <button type="button" class="nav-link active" id="lh-tab-main" role="tab" aria-controls="lh-pane-main" aria-selected="true">Overview</button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button type="button" class="nav-link" id="lh-tab-vote" role="tab" aria-controls="lh-pane-vote" aria-selected="false">Voting</button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button type="button" class="nav-link" id="lh-tab-matrix" role="tab" aria-controls="lh-pane-matrix" aria-selected="false">Tune To</button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button type="button" class="nav-link" id="lh-tab-announcements" role="tab" aria-controls="lh-pane-announcements" aria-selected="false">Announcements</button>
     </li>
     <li class="nav-item" role="presentation">
       <button type="button" class="nav-link" id="lh-tab-doctor" role="tab" aria-controls="lh-pane-doctor" aria-selected="false">Show doctor</button>
     </li>
   </ul>
+
+  <div id="lh-error" class="alert alert-danger d-none" role="alert"></div>
+  <div id="lh-warn" class="alert alert-warning d-none" role="status"></div>
+
+  <div id="lh-pane-vote" role="tabpanel" aria-labelledby="lh-tab-vote" class="d-none">
+    <p id="lh-vote-unpaired" class="d-none">Pair this player on the Overview tab to use voting.</p>
+  <div id="lh-voting" class="card mb-3 d-none">
+    <div class="card-body">
+      <h2 class="h5 card-title">Song voting</h2>
+      <p>
+        Visitors at your display vote for the song that plays next. Near the end of each song, this plugin asks
+        Light Hunt for the winner and Falcon Player plays it after the current song finishes. A song is never cut off.
+      </p>
+      <div class="form-check form-switch mb-2">
+        <input class="form-check-input" type="checkbox" role="switch" id="lh-vote-on">
+        <label class="form-check-label" for="lh-vote-on">Let visitors pick the next song</label>
+      </div>
+      <p class="mb-2">Voting: <span id="lh-vote-state"></span></p>
+      <p class="form-text mb-0">
+        Then finish in <a id="lh-vote-tools" href="https://lightshunt.com/for-owners/show" target="_blank" rel="noopener noreferrer">Show tools on Light Hunt</a>:
+        match each song to your setlist and turn on <em>Let visitors vote</em>. Shuffled playlists get no ballots.
+      </p>
+    </div>
+  </div>
+
+  </div>
+
+  <?php require __DIR__ . '/matrix.php'; ?>
+  <?php require __DIR__ . '/announcements.php'; ?>
 
   <div id="lh-pane-doctor" role="tabpanel" aria-labelledby="lh-tab-doctor" class="d-none">
     <div class="card mb-3">
@@ -36,6 +74,7 @@
         <h2 class="h5 card-title">Is the show ready for tonight?</h2>
         <p class="text-body-secondary">Checks this player: controllers, sequences, playlist files, tonight's schedule and the Pi itself. It changes nothing.</p>
         <div id="lh-doc-verdict" class="alert d-none" role="status"></div>
+        <p>Tune To (local check): <span id="lh-m-doctor"></span></p>
         <ul id="lh-doc-rows" class="list-group mb-3"></ul>
         <p class="mb-3">
           <button type="button" class="btn btn-primary" id="lh-doc-run">Run checks</button>
@@ -61,9 +100,6 @@
   </div>
 
   <div id="lh-pane-main" role="tabpanel" aria-labelledby="lh-tab-main">
-  <div id="lh-error" class="alert alert-danger d-none" role="alert"></div>
-  <div id="lh-warn" class="alert alert-warning d-none" role="status"></div>
-
   <div id="lh-unpaired" class="card mb-3 d-none">
     <div class="card-body">
       <h2 class="h5 card-title">Pair with your display</h2>
@@ -97,6 +133,9 @@
       <p class="mb-1">Display: <a id="lh-display" href="#" target="_blank" rel="noopener noreferrer"></a></p>
       <p class="mb-1">Status: <span id="lh-result" class="badge"></span> <span id="lh-reason" class="text-body-secondary small"></span></p>
       <p class="mb-1">Now playing: <span id="lh-song"></span></p>
+      <p id="lh-next-line" class="mb-1 d-none">Up next: <span id="lh-next"></span></p>
+      <p class="mb-1">Voting: <span id="lh-vote-summary"></span></p>
+      <p class="mb-1">Tune To: <span id="lh-m-summary">Off</span></p>
       <p class="mb-1">Last report to Light Hunt: <span id="lh-last"></span></p>
       <p class="mb-3">Visitors in the last 5 minutes: <span id="lh-viewers"></span></p>
       <button type="button" class="btn btn-outline-danger" id="lh-unpair">Unpair</button>
@@ -107,21 +146,20 @@
     </div>
   </div>
 
-  <div id="lh-voting" class="card mb-3 d-none">
+  <div id="lh-schedule" class="card mb-3 d-none">
     <div class="card-body">
-      <h2 class="h5 card-title">Song voting</h2>
+      <h2 class="h5 card-title">Nightly schedule hours</h2>
       <p>
-        Visitors at your display vote for the song that plays next. Near the end of each song, this plugin asks
-        Light Hunt for the winner and Falcon Player plays it after the current song finishes. A song is never cut off.
+        Reads your enabled playlists from Falcon Player's schedule and sends their nightly hours, sunset rules, and days of the week to Light Hunt.
+        Hours you edit by hand on Light Hunt are never overwritten.
       </p>
       <div class="form-check form-switch mb-2">
-        <input class="form-check-input" type="checkbox" role="switch" id="lh-vote-on">
-        <label class="form-check-label" for="lh-vote-on">Let visitors pick the next song</label>
+        <input class="form-check-input" type="checkbox" role="switch" id="lh-sched-on">
+        <label class="form-check-label" for="lh-sched-on">Sync nightly hours and days from FPP schedule</label>
       </div>
-      <p class="mb-2">Voting: <span id="lh-vote-state"></span></p>
+      <p class="mb-2">Schedule sync: <span id="lh-sched-state"></span></p>
       <p class="form-text mb-0">
-        Then finish in <a id="lh-vote-tools" href="https://lightshunt.com/for-owners/show" target="_blank" rel="noopener noreferrer">Show tools on Light Hunt</a>:
-        match each song to your setlist and turn on <em>Let visitors vote</em>. Shuffled playlists get no ballots.
+        Confirm which playlists to show in <a id="lh-sched-tools" href="https://lightshunt.com/for-owners/show" target="_blank" rel="noopener noreferrer">Show tools on Light Hunt</a>.
       </p>
     </div>
   </div>
@@ -204,16 +242,37 @@
 
   var VOTING = {
     off: 'Off on this player.',
-    waiting: 'On. Waiting for a playlist to play.',
+    waiting: 'Waiting for an open ballot or request list.',
     shuffled: 'On, but this playlist is shuffled, so no ballots open. Turn off shuffle to use voting.',
     setup: 'On. Light Hunt has your song list. Turn on voting in Show tools.',
     paused: 'Paused on Light Hunt. Unpause it in Show tools.',
-    live: 'Live. A ballot opens with each song.'
+    vote: 'Ballot open. Visitors can vote now.',
+    request: 'Requests open. Visitors can add a song to the queue.',
+    view_only: 'Visitors can browse the song list only.',
+    quiet: 'Quiet hours. Requests are closed.',
+    empty: 'No songs are available right now.',
+    checking: 'Checking the length of this song.',
+    short: 'This track is too short for a ballot.',
+    intermission: 'Intermission. Voting resumes with the next eligible song.',
+    intro: 'An intro is playing.',
+    closing: 'Voting has closed. Checking for a winner.',
+    queued: 'The winning song is queued.',
+    closed: 'Voting has closed for this song.',
+    offline: 'Waiting for Light Hunt to reconnect.'
   };
   var voteBusy = false;
+  var voteExpiry = null;
+
+  function showVoteText(text) {
+    clearTimeout(voteExpiry);
+    $('lh-vote-state').textContent = text;
+    $('lh-vote-summary').textContent = text;
+  }
+  var schedBusy = false;
 
   function render(s) {
     $('lh-version').textContent = s.version;
+    window.lhTuneTo.update(s);
     var revoked = s.paired && s.result === 'revoked';
     show('lh-revoked', revoked);
     show('lh-unpaired', (!s.paired || revoked) && !s.pending);
@@ -240,21 +299,52 @@
       var stopped = s.result === 'cloned' || s.result === 'remote';
       var nowText = stopped ? 'Not reporting' : s.state === 'playing' ? (s.song || 'Playing') : (s.state === 'between' ? 'Between songs' : 'Nothing right now');
       $('lh-song').textContent = nowText;
+      $('lh-next').textContent = s.upNext || '';
+      show('lh-next-line', !!s.upNext && s.pollerRunning && s.result === 'ok');
       $('lh-last').textContent = ago(s.lastReportAt);
       $('lh-viewers').textContent = s.viewers === null || s.viewers === undefined ? 'unknown' : s.viewers;
       if (!voteBusy) { $('lh-vote-on').checked = !!s.votingEnabled; }
-      $('lh-vote-state').textContent = !s.votingEnabled ? VOTING.off : (VOTING[s.voting] || 'Starting...');
-      if (d.id) { $('lh-vote-tools').href = 'https://lightshunt.com/for-owners/show?display=' + encodeURIComponent(d.id); }
+      var voteText = !s.votingEnabled ? VOTING.off : (!s.pollerRunning || stopped ? 'Not reporting' : VOTING[s.voting] || VOTING.waiting);
+      showVoteText(voteText);
+      if (s.votingEnabled && s.votingSeconds > 0) {
+        voteExpiry = setTimeout(function () { showVoteText(VOTING.waiting); }, s.votingSeconds * 1000);
+      }
+      if (d.id) {
+        $('lh-vote-tools').href = 'https://lightshunt.com/for-owners/show?display=' + encodeURIComponent(d.id);
+        $('lh-sched-tools').href = 'https://lightshunt.com/for-owners/show?display=' + encodeURIComponent(d.id);
+      }
+      if (!schedBusy) { $('lh-sched-on').checked = !!s.scheduleSyncEnabled; }
+      if (!s.scheduleSyncEnabled) {
+        $('lh-sched-state').textContent = 'Off on this player.';
+      } else if (s.scheduleSync && s.scheduleSync.result === 'ok') {
+        var n = s.scheduleSync.showCount || 0;
+        $('lh-sched-state').textContent = 'On. Synced ' + n + ' scheduled playlist' + (n === 1 ? '' : 's') + ' (' + ago(s.scheduleSync.syncedAt) + ').';
+      } else if (s.scheduleSync && s.scheduleSync.result === 'error') {
+        $('lh-sched-state').textContent = 'On. Could not reach Light Hunt, retrying.';
+      } else {
+        $('lh-sched-state').textContent = 'On. Waiting for next schedule check.';
+      }
     }
     show('lh-voting', s.paired && !revoked);
+    show('lh-vote-unpaired', !s.paired || revoked);
+    show('lh-schedule', s.paired && !revoked);
     // Keep polling while a code is waiting or the plugin is paired.
     clearTimeout(timer);
     if (s.pending) { timer = setTimeout(checkPair, 6000); }
-    else if (s.paired || revoked) { timer = setTimeout(refresh, 10000); }
+    else if (s.paired || revoked) {
+      var signOpen = !$('lh-pane-matrix').classList.contains('d-none');
+      timer = setTimeout(refresh, signOpen && s.sign && s.sign.active ? 2000 : 10000);
+    }
   }
 
   function refresh() {
-    return call('GET', 'status').then(render).catch(function () { fail('Could not read the plugin status.'); });
+    return call('GET', 'status').then(render).catch(function () {
+      showVoteText('Status unavailable.');
+      show('lh-next-line', false);
+      fail('Could not read the plugin status.');
+      clearTimeout(timer);
+      timer = setTimeout(refresh, 10000);
+    });
   }
 
   // Starts the poller if it is not running (a GET never does). The server skips it while Falcon Player is stopped.
@@ -294,6 +384,18 @@
       fail('Could not change song voting. Try again.');
       $('lh-vote-on').checked = !on;
     }).then(function () { voteBusy = false; refresh(); });
+  });
+
+  $('lh-sched-on').addEventListener('change', function () {
+    var on = $('lh-sched-on').checked;
+    schedBusy = true;
+    fail('');
+    call('POST', 'schedulesync', { enabled: on }).then(function (r) {
+      if (!r.ok) { fail(r.error); $('lh-sched-on').checked = !on; }
+    }).catch(function () {
+      fail('Could not change schedule sync. Try again.');
+      $('lh-sched-on').checked = !on;
+    }).then(function () { schedBusy = false; refresh(); });
   });
 
   // Feedback: the browser sends only the words and the log checkbox. The context is built on the player.
@@ -461,21 +563,39 @@
     loadDesign();
   }
 
-  function selectTab(doctor) {
-    $('lh-tab-main').classList.toggle('active', !doctor);
-    $('lh-tab-doctor').classList.toggle('active', doctor);
-    $('lh-tab-main').setAttribute('aria-selected', doctor ? 'false' : 'true');
-    $('lh-tab-doctor').setAttribute('aria-selected', doctor ? 'true' : 'false');
-    show('lh-pane-main', !doctor);
-    show('lh-pane-doctor', doctor);
-    if (doctor && !docLoaded) { loadDoctor(); }
+  var tabs = ['main', 'vote', 'matrix', 'announcements', 'doctor'];
+  function selectTab(name) {
+    tabs.forEach(function (tab) {
+      var active = tab === name;
+      var button = $('lh-tab-' + tab);
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-selected', active ? 'true' : 'false');
+      button.tabIndex = active ? 0 : -1;
+      show('lh-pane-' + tab, active);
+    });
+    if (name === 'matrix') { $('lh-m-refresh').click(); }
+    if (name === 'doctor') { window.lhTuneTo.doctor(); }
+    if (name === 'doctor' && !docLoaded) { loadDoctor(); }
+    if (name === 'announcements') { $('lh-aa-refresh').click(); }
   }
-  $('lh-tab-main').addEventListener('click', function () { selectTab(false); });
-  $('lh-tab-doctor').addEventListener('click', function () { selectTab(true); });
+  tabs.forEach(function (name, i) {
+    var tab = $('lh-tab-' + name);
+    tab.addEventListener('click', function () { selectTab(name); });
+    tab.addEventListener('keydown', function (e) {
+      var next = e.key === 'ArrowLeft' ? (i + tabs.length - 1) % tabs.length
+        : e.key === 'ArrowRight' ? (i + 1) % tabs.length
+        : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+      if (next < 0) { return; }
+      e.preventDefault();
+      selectTab(tabs[next]);
+      $('lh-tab-' + tabs[next]).focus();
+    });
+  });
 
   $('lh-doc-run').addEventListener('click', function () {
     if (docBusy) { return; }
     docBusy = true;
+    window.lhTuneTo.doctor();
     $('lh-doc-run').disabled = true;
     $('lh-doc-when').textContent = 'Checking...';
     call('POST', 'doctorrun').then(function (r) {
@@ -493,7 +613,8 @@
     }).catch(function () { $('lh-doc-report').checked = !on; });
   });
 
-  if (location.hash === '#doctor') { selectTab(true); }
+  var initial = location.hash.slice(1);
+  selectTab(tabs.indexOf(initial) >= 0 ? initial : 'main');
 
   ensure();
 })();

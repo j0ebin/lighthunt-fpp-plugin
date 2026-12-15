@@ -2,7 +2,7 @@
 	"repoName": "lighthunt-fpp-plugin",
 	"name": "Light Hunt - Now Playing",
 	"author": "Light Hunt (lightshunt.com)",
-	"description": "Shows the song Falcon Player is playing on your free Light Hunt display page, and lets visitors vote for the next song if you turn it on. lightshunt.com/fpp lists exactly what it sends.",
+	"description": "Show what's playing on Light Hunt, let visitors pick the next song and play local recordings with Announcement Assistant on compatible players. Time announcements and a dedicated Tune To sign to your show. Live signs require FPP 10.2. Voting, signs and announcements start off.",
 	"homeURL": "https://github.com/j0ebin/lighthunt-fpp-plugin",
 	"srcURL": "https://github.com/j0ebin/lighthunt-fpp-plugin.git",
 	"bugURL": "https://github.com/j0ebin/lighthunt-fpp-plugin/issues",
@@ -14,13 +14,13 @@
 		"sends": [
 			{
 				"to": "lightshunt.com",
-				"what": "pairing key, song title and artist, file names, play state, time left, the next songs in the playlist, playlist name, plugin version",
-				"why": "to show what is playing on your public Light Hunt display page",
+				"what": "pairing key, song title and artist, file names, play state, time left, the next songs in the playlist, playlist name, plugin version and whether the player accepts tip notices",
+				"why": "to show what is playing on your public Light Hunt display page and return a temporary tip ID when automatic thanks are enabled",
 				"alwaysOn": false
 			},
 			{
 				"to": "lightshunt.com",
-				"what": "only while song voting is turned on: the sequence and audio file names in the running playlist, the song now playing and its length, and whether the winning song played",
+				"what": "Only with voting enabled on the player, the plugin requests ballot status, sends the running playlist's sequence and audio file names for matching, and reports what happened to the winner.",
 				"why": "to show visitors a ballot and play the song they pick next",
 				"alwaysOn": false
 			},
@@ -40,6 +40,12 @@
 				"to": "lightshunt.com",
 				"what": "only while paired and the Show doctor summary switch is on (it starts on): the time of the check and, for each of five checks, its name, ok/look/fix, a count, and up to 20 sequence, file, playlist or controller names. Never IP addresses.",
 				"why": "to warn you on lightshunt.com if the show is not ready, 30 minutes before tonight's schedule starts and after you press Run again",
+				"alwaysOn": false
+			},
+			{
+				"to": "lightshunt.com",
+				"what": "only while paired and the nightly schedule sync switch is turned on (it starts off): enabled playlist names, start/end dates, nightly clock or sun-relative hours, and active days of the week from Falcon Player's schedule",
+				"why": "to keep your public Light Hunt display hours in sync with Falcon Player after you confirm which playlists to use in Show tools",
 				"alwaysOn": false
 			}
 		],
@@ -73,6 +79,20 @@
 				"where": "plugindata/lighthunt-fpp-plugin/doctor-results.json, doctor-settings.json and doctor-404"
 			},
 			{
+				"what": "whether nightly schedule sync is turned on and the last sync status",
+				"about": "operator",
+				"keptDays": null,
+				"canDelete": true,
+				"where": "plugindata/lighthunt-fpp-plugin/schedule.json and schedule-status.json"
+			},
+			{
+				"what": "Tune To model, station, layout, messages, display, player ID, pairing fingerprint and frame ownership",
+				"about": "operator",
+				"keptDays": null,
+				"canDelete": true,
+				"where": "plugindata/lighthunt-fpp-plugin/matrix.json and temporary matrix-live and matrix-lease files beside the status file"
+			},
+			{
 				"what": "process ID of the running poller",
 				"about": "operator",
 				"keptDays": null,
@@ -85,18 +105,32 @@
 				"keptDays": null,
 				"canDelete": false,
 				"where": "plugin log"
+			},
+			{
+				"what": "Pending intro and winning song, vote result, song and playlist identifiers, player ID and a pairing fingerprint for recovery if the poller restarts",
+				"about": "operator",
+				"keptDays": null,
+				"canDelete": true,
+				"where": "plugindata/lighthunt-fpp-plugin/handoff.json"
+			},
+			{
+				"what": "Selected Announcement Assistant slots, timing rules, a pairing fingerprint, recent event hashes, the last request and seven nights of local request counts. Temporary tip notices contain no names or amounts.",
+				"about": "operator",
+				"keptDays": null,
+				"canDelete": true,
+				"where": "plugindata/lighthunt-fpp-plugin/announcements.json, announcement-last.json, voice-history.json and a temporary support file beside the status file"
 			}
 		],
 		"sensors": [],
-		"remoteAccess": "Only while song voting is turned on: when visitors pick a song, the plugin runs Falcon Player's Insert Playlist After Current command on this player to play that song next. Light Hunt can choose only a song from the running playlist, and nothing else.",
+		"remoteAccess": "When voting is on, the plugin can queue the winning song and its optional intro from the current playlist. Anyone with access to the FPP web interface can enable announcements, request a local recording and control a dedicated sign on FPP 10.2. With automatic thanks enabled, a confirmed tip can prompt a local request. Only the player chooses recordings. Matrix QR links identify scans from the sign.",
 		"systemChanges": [
 			{
 				"kind": "service",
-				"what": "Runs one background PHP process (the poller) while FPP is running; stops it when FPP stops"
+				"what": "Runs the PHP poller with FPP. Separate PHP workers handle the sign and automatic announcement requests. They stop with the poller."
 			}
 		],
 		"closedCode": false,
-		"other": "Like FPP's own pages, the plugin's web routes ask for no password: anyone who can open this FPP's web pages can start pairing or unpair it and can see the paired display's name. Pairing is refused while already paired. Reads FPP's local API at 127.0.0.1 (status, media tags and schedule). Show doctor reads FPP's channel output, playlist and schedule files, the first bytes of each .fseq, disk space, CPU temperature, vcgencmd get_throttled and timedatectl, and pings each controller address on your network once per check. Its channel layout check reads config/model-overlays.json in your browser and sends nothing. Sends nothing until you pair, apart from feedback you press Send on. The key file is mode 0600. Unpair removes the key from this device; uninstalling removes the key, status file and log."
+		"other": "Like FPP's own pages, the plugin's web routes ask for no password: anyone who can open this FPP's web pages can start pairing or unpair it and can see the paired display's name. Pairing is refused while already paired. Reads FPP's local API at 127.0.0.1 (status, media tags and schedule). Show doctor reads FPP's channel output, playlist and schedule files, the first bytes of each .fseq, disk space, CPU temperature, vcgencmd get_throttled and timedatectl, and pings each controller address on your network once per check. Its channel layout check reads config/model-overlays.json in your browser and sends nothing. Sends nothing until you pair, apart from feedback you press Send on. The key file is mode 0600. Unpair removes the key from this device; uninstalling removes the key, status file and log. On FPP 9 and later, the Announcements tab checks for the optional Announcement Assistant plugin through FPP's local API. Slot choices and recordings stay on the player."
 	},
 	"versions": [
 		{

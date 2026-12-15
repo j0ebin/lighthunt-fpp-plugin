@@ -9,5 +9,6 @@
 rm -rf "$DATA_DIR"
 # The status file lives in RAM when /dev/shm is there (see lh_status_path in lib/lighthunt.php).
 rm -f "/dev/shm/$PLUGIN_NAME-status.json"
+rm -f "/dev/shm/$PLUGIN_NAME-status.json.support.json" "/dev/shm/$PLUGIN_NAME-status.json.matrix-live.json" "/dev/shm/$PLUGIN_NAME-status.json.matrix-lease.json"
 rm -f "$LOG_FILE"
 exit 0

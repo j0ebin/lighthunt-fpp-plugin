@@ -1,6 +1,6 @@
 # Light Hunt for Falcon Player
 
-Shows the song your Falcon Player (FPP) show is playing on your display page at [lightshunt.com](https://lightshunt.com). Visitors see the title, the artist and the time left. Unless you turn on song voting, the plugin only reads what is playing and never controls your show.
+Shows the song your Falcon Player (FPP) show is playing on your display page at [lightshunt.com](https://lightshunt.com). Visitors see the title, the artist and the time left. Voting, the Tune To sign and announcements start off.
 
 This folder is laid out as the root of an FPP plugin repository (`lighthunt-fpp-plugin`).
 
@@ -8,7 +8,7 @@ This folder is laid out as the root of an FPP plugin repository (`lighthunt-fpp-
 
 FPP 7 and later. `pluginInfo.json` lists FPP 7.0 and up, so Plugin Manager marks FPP 6 and earlier as incompatible. It runs on the PHP and curl that FPP ships (PHP 7.4 through 8.x), with no extra packages.
 
-Tested on FPP 7.5, 8.5, 9.5, 10.2 and the 10.x nightly. Later versions should work but are untested.
+Earlier releases ran on FPP 7.5, 8.5, 9.5, 10.2 and the 10.x nightly. We tested the 1.0.0 candidate on a Pi 4 running FPP 10.2 with virtual 64 × 16 and 128 × 32 RGB models. Earlier versions keep their existing release pins.
 
 FPP 7, 8 and 9 installs follow the `fpp7`, `fpp8` and `fpp9` branches. Each gets only commits tested on that FPP version, so pressing **Update** on an older FPP never pulls in a change made for FPP 10. FPP 10 and later follow `main`.
 
@@ -38,9 +38,45 @@ While both are on, the poller:
 4. Runs FPP's own `Insert Playlist After Current` command for that one entry (`POST /api/command`, args `[playlist, n, n, "false"]`). If the winner already plays next, it inserts nothing. The playing song is never cut off.
 5. Reports `queued`, `rejected` or `missing`, then `played` or `not_played` when the next song starts (`POST /api/relay/vote/result`). No answer from FPP to the insert counts as `queued`, since FPP may have taken it; what plays next settles it.
 
-If the owner bound a short intro to the song in Show tools, the claim reply carries it: the plugin queues the intro, then queues the song as soon as the intro starts (so it plays right after the intro), and reports `played` when the song starts. It polls every second while an intro waits to start. If the intro is not in the playlist or FPP refuses it, the song plays alone. A poller restart during an intro drops the song that should have followed it.
+If the owner bound a short intro to the song in Show tools, the claim reply carries it: the plugin queues the intro, then queues the song as soon as the intro starts (so it plays right after the intro), and reports `played` when the song starts. It polls every second while an intro waits to start. If the intro is not in the playlist or FPP refuses it, the song plays alone. If the poller restarts, it checks the pending song against this pairing, player, boot, playlist and intro. It can resume a pending handoff for up to ten minutes on a player with a known hardware ID. When an insert may already have reached FPP, the poller watches playback instead of sending it again.
 
-It skips shuffled playlists: FPP 10 says so in its status, FPP 7, 8 and 9 only in the playlist file, so the plugin reads both. These are the same endpoints the Light-O-Rama Relay uses. The plugin page shows the state: off, waiting for Light Hunt, shuffled, turn it on in Show tools, paused, or live. Turning the switch off stops it within one poll; unpairing also removes the switch file `voting.json`.
+It skips shuffled playlists: FPP 10 says so in its status, FPP 7, 8 and 9 only in the playlist file, so the plugin reads both. These are the same endpoints the Light-O-Rama Relay uses. The Voting tab shows when visitors can vote or request songs. Turning off voting stops new rounds. If an intro has already been queued, the plugin finishes that pick.
+
+**Overview** shows the title from the display page and hides the playlist prediction while a ballot can change it. A queued winner takes precedence. The plugin waits for a second reading of the song length and a matching ballot before showing **Ballot open**. An invitation lasts at most 25 seconds without a refresh. A ballot invitation also ends at the local claim cutoff. Older servers can still run voting without confirming an open ballot on this page.
+
+## Tune To matrix sign
+
+Live output requires FPP 10.2 in player mode. Other players can preview layouts. Show tools on lightshunt.com also offers a QR image as a PNG.
+
+1. In FPP, reserve one rectangular RGB Channel overlay model for the sign. Use a simple name such as Yard Sign. The limit is 65,536 pixels and 1,024 per side. Keep its channels out of your sequences. Stop any other renderer and disable its overlay before assigning the model. FPP has no exclusive lock for a renderer.
+2. Pair the player. Open **Tune To**, select the model and enter the station from 87.5 to 108.0 MHz. Choose a station, text, QR or split layout. A 64 × 16 panel fits text. Most display codes need at least 29 pixels on both axes, and long IDs need 33. The split layout also needs room for the station.
+3. Preview example scenes. The preview and panel use the same RGB buffer. The QR stays in place at an integer scale with a two-module white border. Check the displayed destination before enabling the sign.
+4. Confirm the model is dedicated. **Test for 15 seconds** lights the panel with the station or QR layout, then releases it. Check the colors, orientation and QR from a parked car at night. **Enable sign** saves the selected messages and starts live updates.
+5. **Release sign** clears and disables the overlay. Use it before changing models, downgrading or giving the panel to another plugin. If FPP or another renderer has changed the pixels, check the overlay in FPP and disable it there before trying again.
+
+The sign uses the display name from pairing. It can show song titles, the next song, the winner, intermission and current voting or request prompts. Long names are shortened. The poller starts a separate PHP renderer for the sign. It reads local status every second and writes only changed frames. An expired invitation disappears. Offline or stale reports leave the station alone. Unpairing clears the sign settings. Show doctor checks fit, assignment and report freshness locally.
+
+Anyone who can use the FPP web interface can test, enable or release the sign. The model, station and sign assignments stay on the player. New matrix codes open `/Q/` on Light Hunt. Show tools counts those scans separately. Older `/S/` links still work and combine older matrix and printed signs.
+
+In **Show hours**, choose **Follow playback and the local FPP schedule**. The default windows start 15 minutes before a show and end five minutes after playback stops. Choose 0 to skip a window or up to 120 minutes for each. The sign uses the next scheduled start when known, follows playback through breaks and the last song, then thanks visitors and releases the model. Manual playlists follow playback alone. The optional blackout releases the sign between two times on the player clock, even across midnight. These settings work with website schedule sync off.
+
+## Announcements
+
+1. On a paired main player running FPP 9 or later, configure recordings in [Announcement Assistant](https://github.com/focusedonsound/fpp-AnnouncementAssistant). Install it separately if needed. Light Hunt does not install audio software or change the mixer.
+2. Open **Announcements** in Light Hunt. Refresh slots, enable announcements, assign Welcome, Reminder, Parking, Thank you or Closing, then save.
+3. Choose a Play button and confirm. Test before visitors arrive. This plays through the show output. Anyone who can open FPP's web interface can enable this feature and request a recording.
+
+The player requests a slot through FPP's local Play command. A successful request cannot confirm audible playback. Announcement Assistant can skip a busy slot or delay it. Choose its Ignore setting for messages that should never wait. Light Hunt accepts one manual request at a time, waits at least five seconds between attempts and never retries a timeout automatically. Refresh and save again after changing slot names. Unpairing clears the local assignments and pending song recovery.
+
+### Automatic requests in 1.0.0
+
+Download your Display Voices MP3 or WAV and put it on the player. Assign it to a normal priority slot in Announcement Assistant. Choose Ignore when busy and test the slot before enabling **Run automatic announcements**. A separate PHP worker handles requests. Select each rule you want.
+
+- Welcome and Closing each run at most once per scheduled show. Keep deadline-sensitive messages such as “Vote now” on the sign or play them manually.
+- Reminders default to every 15 minutes. Set per-show limits, a cooldown between requests and quiet hours on the player clock. Quiet hours can cross midnight. Manual buttons remain available.
+- Automatic thanks requires a confirmed paid Light Hunt display tip. The player reports whether it accepts notices. Each notice expires within a minute and identifies a tip by a temporary ID. Several tips can share one thank-you. No donor name or amount reaches FPP. Use manual thanks for cash, charity gifts and other apps.
+
+The Announcements tab counts requests by night, from local noon to noon, for the last seven nights. Counts do not prove that anyone heard audio. The player keeps settings, request counts and recent event hashes locally in its plugin data folder. Unpairing clears this history.
 
 ## Show doctor
 
@@ -68,7 +104,8 @@ Below the five checks, **Channel layout** runs Light Hunt's web Show doctor (`sr
 ## Unpair and uninstall
 
 - **Unpair** on the plugin page removes the key from this player. To also end the link on Light Hunt, press **Unpair** under **Show what's playing** on your display page. If you unpair there first, the plugin notices within 30 seconds and offers to pair again.
-- **Uninstall** in Plugin Manager stops the poller and removes the key, the status file and the log from this player.
+- Before a downgrade, turn off automatic requests, release the sign and verify the overlay is inactive. Restore the previous tested plugin for your FPP version. Check pairing and voting before starting a show.
+- **Uninstall** in Plugin Manager stops the workers and removes the key, local history, plugin settings, status file and log. Announcement Assistant keeps its own recordings.
 
 ## What it sends
 
@@ -88,7 +125,7 @@ Only after you pair. Every 5 seconds the plugin reads `http://127.0.0.1/api/fppd
   "upNext": [
     { "name": "Wizards in Winter.fseq", "mediaFilename": "Wizards in Winter.mp3", "mediaTitle": "Wizards in Winter", "mediaArtist": "Trans-Siberian Orchestra" }
   ],
-  "relayVersion": "0.6.0"
+  "relayVersion": "1.0.0"
 }
 ```
 
@@ -98,7 +135,7 @@ Only after you pair. Every 5 seconds the plugin reads `http://127.0.0.1/api/fppd
 - `upNext` lists up to 3 songs that come next in that playlist, read from FPP's own `/api/playlist/<name>?mergeSubs=1` at most once a minute. Each has the sequence and/or audio file name and, when the audio file has them, its title and artist tags. It walks forward from FPP's current position, skips pauses, scripts and commands, loops the main section when the playlist repeats, and is left out for shuffled playlists or when the playlist on disk doesn't match what FPP is running.
 - `relayVersion` is the plugin version. The pairing step sends the plugin version too, then the code check. The now-playing report does not include the FPP version.
 
-Everything above, the playlist name included, appears on your public Light Hunt display page. Nothing else leaves the player: no sequences, audio files, network settings, location or passwords. Light Hunt sends back only `{ "ok": true, "viewers": 3 }`, plus `"voting": true` or `"votingPaused": true` when song voting is on in Show tools.
+Public song details, timing and the playlist name appear on your display page. The report includes `supportVersion` (1 to accept tip notices, otherwise 0). It excludes sequences, audio files, network settings, location and passwords. Light Hunt replies with the viewer count, the public song details when available and voting flags. When voting is enabled on this player it sends `audienceVersion: 1` to request the current visitor action, its expiry and the queued song title. No announcement choices or recordings leave FPP.
 
 ### Feedback
 
@@ -110,7 +147,7 @@ The **Send feedback** card on the plugin page posts to `https://lightshunt.com/a
   "message": "What you typed",
   "email": "only if you typed one",
   "context": {
-    "pluginVersion": "0.7.0",
+    "pluginVersion": "1.0.0",
     "fppVersion": "10.2",
     "fppBranch": "master",
     "phpVersion": "8.2.12",
@@ -147,7 +184,9 @@ On the player, the key lives in `plugindata/lighthunt-fpp-plugin/config.json` (m
 
 ## Tests
 
-No framework. With Docker:
+Run `php tests/run.php`, `php tests/announcements.php`, `php tests/voice.php`, `php tests/show.php`, `php tests/matrix-render.php` and `php tests/matrix.php`. The last suite also runs the overlay adapter tests. These tests require no physical outputs. In the website checkout, run `npx tsx scripts/fpp-standin/rehearse.ts` to exercise the PHP poller against a loopback server. It repeats the show with Announcement Assistant missing, busy and available. Each run checks the intro and winner across a restart, a pause, an outage and repeated playback.
+
+For a PHP version check with Docker:
 
 ```sh
 docker run --rm -v "$PWD":/p php:7.4-cli sh -c 'cd /p && php tests/run.php'

@@ -3,7 +3,7 @@
   <p>
     This plugin tells <strong>lightshunt.com</strong> which song your show is playing, so visitors see it on your display page.
     It does nothing until you pair it. It can also send feedback, only when you press <em>Send</em> on the plugin page, and a Show doctor summary (see below).
-    It never controls your show unless you turn on song voting (see below).
+    Voting, sign output and announcements start off. You can enable them separately.
   </p>
 
   <h2 class="h5">What leaves this device</h2>
@@ -11,11 +11,11 @@
     <li>The song now playing: the title and artist from the audio file's tags if they exist, the audio file name, and the sequence file name.</li>
     <li>Whether a song is playing, between songs, or the show is off, and how many seconds are left and how long the song is.</li>
     <li>The name of the playlist that is running, and the next songs in it (up to three, with their title and artist tags and file names).</li>
-    <li>The plugin version.</li>
+    <li>The plugin version and whether this player accepts a short-lived tip notice for automatic thanks.</li>
     <li>Your pairing key, so Light Hunt knows which display the report is for.</li>
   </ul>
-  <p><strong>What it sends, including the playlist name, appears on your public Light Hunt display page</strong>, where anyone who visits can see it.</p>
-  <p>Nothing else is sent while it runs, unless you turn on song voting (below). It sends nothing to anyone but lightshunt.com. It does not send your sequences, audio files, passwords, network settings or location.</p>
+  <p><strong>Visitors can see the songs, playback times and playlist name on your public Light Hunt display page</strong>, where anyone who visits can see it.</p>
+  <p>Voting, schedule sync and Show doctor have their own settings. Schedule sync sends enabled playlist names, dates, days and hours only when you enable it. It sends nothing to anyone but lightshunt.com. It does not send your sequences, audio files, passwords, network settings or location.</p>
 
   <h2 class="h5" id="voting">Song voting (off unless you turn it on)</h2>
   <p>Song voting lets visitors pick the next song from your display page. It stays off until you turn it on twice: with the switch on the plugin page, and in Show tools on lightshunt.com. While it is on:</p>
@@ -24,7 +24,11 @@
     <li>Near the end of each song it asks Light Hunt which song won. If one did, it runs Falcon Player's own <em>Insert Playlist After Current</em> command for that one song, so it plays next. The song that is playing always finishes.</li>
     <li>It then reports whether the winner played.</li>
   </ul>
-  <p>Light Hunt can only choose a song from the playlist that is running. Voting skips shuffled playlists. Turn the switch off and the plugin stops sending the list and running the command at once.</p>
+  <p>Light Hunt can only choose a song from the playlist that is running. Voting skips shuffled playlists. Turning off voting stops new rounds. The player finishes an intro and song it already queued. It saves the pending vote, player ID, playlist details and a pairing fingerprint locally so a poller restart can resume an intro without repeating an insert.</p>
+
+  <h2 class="h5">Tune To and announcements</h2>
+  <p>On FPP 9 or later, anyone who can open this player's web interface can request a recording through Announcement Assistant. Tests use your show output. You can also enable automatic requests. For automatic thanks, Light Hunt sends a temporary ID for a confirmed tip. The player chooses the recording locally. It gets no names or amounts. Slot choices and seven nights of request counts stay here. A request does not confirm playback.</p>
+  <p>On FPP 10.2, Tune To can light a dedicated panel. It uses local show times even with schedule sync off. The QR link lets Light Hunt count matrix scans separately. Unpairing clears saved choices, request history and pending vote recovery.</p>
 
   <h2 class="h5" id="feedback">Send feedback</h2>
   <p>The <em>Send feedback</em> card on the plugin page sends a report to Light Hunt <strong>only when you press Send</strong>. Nothing is sent as you type, and <em>Show what's sent</em> on that card shows the details before you decide. A report contains:</p>
@@ -51,6 +55,9 @@
 
   <h2 class="h5">How often</h2>
   <p>It reads Falcon Player's own status every 5 seconds. It sends a report when the song changes, when a song starts over, and at least every 20 seconds. If Light Hunt hears nothing for 60 seconds, visitors see your setlist instead.</p>
+
+  <h2 class="h5">Tune To</h2>
+  <p>On FPP 10.2, anyone with access to this page can test or enable a dedicated RGB overlay. The sign can show your public QR code, station, song titles and voting prompts. Its settings and pixels stay on this player. Use <em>Release sign</em> before handing the model to another renderer.</p>
 
   <h2 class="h5">Stopping it</h2>
   <p>Select <em>Unpair</em> on the plugin page, then also press <em>Unpair</em> under <em>Show what's playing</em> on your display page. Uninstalling the plugin removes its key, status file and log from this device.</p>
