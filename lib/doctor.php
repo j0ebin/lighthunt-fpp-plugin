@@ -720,7 +720,7 @@ function lh_doctor_tick(&$D, $now, $mono, $io)
 // Local only. No sign configuration or model names go into the website report.
 function lh_doctor_sign($cfg, $models, $status, $now)
 {
-    if (!$cfg) return 'Tune To is off. Choose a dedicated model on the Tune To tab.';
+    if (!$cfg || empty($cfg['model'])) return 'Tune To is off. Choose a dedicated model on the Tune To tab.';
     if (!empty($cfg['error'])) return $cfg['error'];
     if (!empty($models['error'])) return $models['error'];
     foreach ($models['models'] as $model) {

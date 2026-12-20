@@ -75,7 +75,11 @@ foreach (array('offline', 'missing', 'truncated') as $fault) {
     checkOutput(!lh_matrix_write($config, $first, $http)['ok'], "block $fault");
 }
 $fault = '';
-foreach (array('7.5', '8.5', '9.5', '10.1', '10.21', '', 'development') as $version) {
+foreach (array('10.2', '10.2-3-g00e5f727c', '10.2.1', 'v10.2.0', '10.3.0', '11.0') as $version) {
+    $status['version'] = $version;
+    checkOutput(lh_matrix_models($http)['error'] === null, "live allowed $version");
+}
+foreach (array('7.5', '8.5', '9.5', '10.0', '10.1', 'v10.1.9', '10', '10.2foo', "10.2\n", '', 'development') as $version) {
     $status['version'] = $version;
     checkOutput(lh_matrix_models($http)['error'] && !lh_matrix_write($config, $first, $http)['ok'], "preview only $version");
 }

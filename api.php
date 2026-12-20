@@ -405,9 +405,11 @@ function lighthuntfpppluginMatrix()
 {
     $info = LightHunt\lh_matrix_models();
     $cfg = lh_read_json('matrix.json');
+    $pair = lh_config();
     $info['doctor'] = LightHunt\lh_doctor_sign($cfg, $info, lh_read_json('status.json'), LightHunt\lh_sign_clock());
-    $info['settings'] = $cfg ? array_intersect_key($cfg, array_flip(array('model','width','height','layout','station','messages','showtimes','beforeMinutes','afterMinutes','darkStart','darkEnd'))) : null;
-    $info['paired'] = (bool) lh_config();
+    $info['settings'] = $cfg ? array_intersect_key($cfg, array_flip(array('model','dedicated','width','height','layout','station','messages','showtimes','beforeMinutes','afterMinutes','darkStart','darkEnd'))) : null;
+    $info['paired'] = (bool) $pair;
+    $info['displayId'] = isset($pair['displayId']) ? (int) $pair['displayId'] : null;
     $info['sign'] = LightHunt\lh_sign_state();
     return json($info);
 }

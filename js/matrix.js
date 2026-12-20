@@ -21,9 +21,15 @@
     });
   }
   function model() { return models[el('model').selectedIndex - 1]; }
+  function syncEditLink(id) {
+    var link = el('edit-display');
+    if (!link) return;
+    link.href = id ? 'https://lightshunt.com/display/edit/' + encodeURIComponent(id) : 'https://lightshunt.com/my-displays';
+  }
   function controls() {
     var m = model();
     var blocked = busy || !paired || !ready || !m || m.error || !safe || active || !el('dedicated').checked;
+    el('save').disabled = !!(busy || !loaded);
     el('enable').disabled = el('test').disabled = !!blocked;
     el('release').hidden = !active;
     el('release').disabled = busy;
@@ -31,7 +37,7 @@
     el('window').hidden = !el('scheduled').checked;
     el('fields').hidden = ['fm','qr'].indexOf(el('layout').value) !== -1;
     el('help').textContent = !paired ? 'Pair the player on Overview to use its QR code and enable output.'
-      : !ready ? 'Live output requires FPP 10.2 in player mode. Preview is available here.'
+      : !ready ? 'Live output requires FPP 10.2 or later in player mode. Preview is available here.'
       : !models.length ? 'Add a dedicated RGB Channel model in FPP, then refresh the list.'
       : (m && m.error) || (active ? 'Release the sign before changing its settings.' : '');
   }
@@ -107,54 +113,61 @@
       });
     }, 140);
   }
+  function applySize(w, h) {
+    var size = el('size'), label = w + ' × ' + h;
+    size.value = label;
+    if (size.value !== label) size.add(new Option(label, label, false, true));
+  }
   function load(doctor) {
     request().then(function (r) {
       document.getElementById('lh-m-doctor').textContent = r.doctor || r.error;
       if (doctor) return;
-      var cfg = r.settings, select = el('model'), name = !loaded && cfg ? cfg.model : select.value;
+      var cfg = r.settings, select = el('model'), prevModel = select.value;
+      var name = !loaded && cfg ? (cfg.model || '') : prevModel;
       if (!loaded && !cfg && !r.paired) el('layout').value = 'text';
       if (!loaded && cfg) {
-        el('station').value = cfg.station;
-        el('layout').value = cfg.layout;
+        el('station').value = cfg.station || '';
+        el('layout').value = cfg.layout || 'split';
         el('scheduled').checked = !!cfg.showtimes;
         el('before').value = cfg.beforeMinutes === undefined ? 15 : cfg.beforeMinutes;
         el('after').value = cfg.afterMinutes === undefined ? 5 : cfg.afterMinutes;
         el('dark-start').value = cfg.darkStart || '';
         el('dark-end').value = cfg.darkEnd || '';
-        boxes.forEach(function (b) { b.checked = cfg.messages.indexOf(b.value) >= 0; });
+        boxes.forEach(function (b) { b.checked = (cfg.messages || []).indexOf(b.value) >= 0; });
+        el('dedicated').checked = !!cfg.dedicated;
+        if (cfg.width && cfg.height) applySize(cfg.width, cfg.height);
       }
+      var wasLoaded = loaded;
       loaded = true;
       models = r.models || [];
       paired = r.paired;
       ready = !r.error;
+      syncEditLink(r.paired ? r.displayId : null);
       select.options.length = 1;
       models.forEach(function (m) {
         select.add(new Option(m.name + ' (' + m.width + ' × ' + m.height + ')', m.name, false, m.name === name));
       });
+      var resetDedicated = wasLoaded ? (prevModel !== select.value) : (!!name && select.value !== name);
       update(r.sign);
-      sizeChanged();
+      syncModelSize(resetDedicated);
     }).catch(function () {
       if (doctor) document.getElementById('lh-m-doctor').textContent = 'Cannot check the sign.';
       else { ready = false; controls(); el('result').textContent = 'Could not load models. Refresh to try again.'; }
     });
   }
-  function sizeChanged() {
-    el('dedicated').checked = false;
-    var m = model(), size = el('size');
-    if (m) {
-      var label = m.width + ' × ' + m.height;
-      size.value = label;
-      if (!size.value) size.add(new Option(label, label, false, true));
-    }
+  function syncModelSize(resetDedicated) {
+    if (resetDedicated) el('dedicated').checked = false;
+    var m = model();
+    if (m) applySize(m.width, m.height);
     preview();
   }
   el('refresh').onclick = function () { load(false); };
-  el('model').onchange = sizeChanged;
+  el('model').onchange = function () { syncModelSize(true); };
   ['layout','size','scene','scheduled','before','after','dark-start','dark-end'].forEach(function (key) { el(key).onchange = preview; });
   boxes.forEach(function (box) { box.onchange = preview; });
   el('station').oninput = preview;
   el('dedicated').onchange = controls;
-  ['enable','release','test'].forEach(function (action) {
+  ['save','enable','release','test'].forEach(function (action) {
     el(action).onclick = function () {
       if (busy) return;
       busy = true;
@@ -162,16 +175,19 @@
       el('result').textContent = '';
       delete el('result').dataset.pending;
       request(settings(action)).then(function (r) {
-        if (!r.error && action !== 'release') el('result').dataset.pending = 'yes';
-        el('result').textContent = r.error || (action === 'release' ? 'Sign released.' : 'Request saved. Waiting for the player.');
+        if (!r.error && (action === 'enable' || action === 'test')) el('result').dataset.pending = 'yes';
+        el('result').textContent = r.error || (action === 'save' ? 'Saved sign settings.'
+          : action === 'release' ? 'Sign released.' : 'Request saved. Waiting for the player.');
         load(false);
       }).catch(function () {
-        el('result').textContent = 'No confirmation. Check the model in FPP before trying again.';
+        el('result').textContent = action === 'save' ? 'Could not save sign settings. Try again.'
+          : 'No confirmation. Check the model in FPP before trying again.';
       }).then(function () { busy = false; controls(); });
     };
   });
   var lastScene = '';
   function status(s) {
+    syncEditLink(s && s.paired && s.display ? s.display.id : null);
     update(s.sign);
     if (root.classList.contains('d-none') || el('scene').value !== 'live') return;
     var scene = JSON.stringify([s.song, s.upNext, s.voting, s.state, s.result, s.display, s.lastReportAt]);

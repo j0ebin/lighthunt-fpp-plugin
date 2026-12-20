@@ -2,7 +2,7 @@
 	"repoName": "lighthunt-fpp-plugin",
 	"name": "Light Hunt - Now Playing",
 	"author": "Light Hunt (lightshunt.com)",
-	"description": "Show what's playing on Light Hunt, let visitors pick the next song and play local recordings with Announcement Assistant on compatible players. Time announcements and a dedicated Tune To sign to your show. Live signs require FPP 10.2. Voting, signs and announcements start off.",
+	"description": "Show what's playing on Light Hunt, let visitors pick the next song and play local recordings with Announcement Assistant on compatible players. Time announcements and a dedicated Tune To sign to your show. Live signs require FPP 10.2 or later. Voting, signs and announcements start off.",
 	"homeURL": "https://github.com/j0ebin/lighthunt-fpp-plugin",
 	"srcURL": "https://github.com/j0ebin/lighthunt-fpp-plugin.git",
 	"bugURL": "https://github.com/j0ebin/lighthunt-fpp-plugin/issues",

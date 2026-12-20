@@ -31,11 +31,30 @@ foreach (array(array('signDisplay'=>13),array('signUntil'=>$now),array('signUnti
     checkOutput(!$frame['url'] && $frame['lines'] === array('TUNE TO','99.7 FM'), 'station only');
 }
 checkOutput(isset(lh_sign_change(array('action'=>'test')+$form, $http)['error']), 'no live test until paired');
+$before = count($writes);
+$status['version'] = '9.5';
+$savedDraft = array(
+    'action' => 'save', 'station' => '98.3', 'model' => '', 'layout' => 'text', 'width' => 64, 'height' => 32,
+    'messages' => array('display', 'now'), 'showtimes' => true, 'beforeMinutes' => 20, 'afterMinutes' => 10,
+    'darkStart' => '23:00', 'darkEnd' => '06:00', 'dedicated' => false,
+);
+checkOutput(!empty(lh_sign_change($savedDraft, $http)['ok']), 'save works before pairing, below FPP 10.2, and without a model');
+$stored = lh_read_json('matrix.json');
+checkOutput($stored['station'] === '98.3' && $stored['layout'] === 'text' && $stored['messages'] === array('display', 'now')
+    && $stored['showtimes'] === true && $stored['beforeMinutes'] === 20 && $stored['afterMinutes'] === 10
+    && $stored['darkStart'] === '23:00' && $stored['darkEnd'] === '06:00' && $stored['model'] === ''
+    && $stored['dedicated'] === false && empty($stored['mode']), 'saved settings persisted without enabling output');
+checkOutput(!lh_sign_state()['active'] && !lh_sign_step($now, $http) && count($writes) === $before, 'save never enables live sign output');
+checkOutput(strpos(lh_doctor_sign($stored, lh_matrix_models($http), $doc, $now), 'Tune To is off') !== false, 'doctor handles saved settings with no model');
+$status['version'] = '10.2';
 lh_write_json('config.json', $pair);
 lh_write_json('status.json', $doc);
 $daemon = fopen(lh_file('daemon.lock'), 'c');
 flock($daemon, LOCK_EX);
 $before = count($writes);
+$matrixApi = lighthuntfpppluginMatrix();
+checkOutput($matrixApi['paired'] === true && $matrixApi['displayId'] === 29696
+    && $matrixApi['settings']['station'] === '98.3' && $matrixApi['settings']['dedicated'] === false, 'matrix endpoint exposes displayId and saved settings');
 $preview = lh_sign_change(array('action'=>'preview','scene'=>'vote')+$form, $http);
 checkOutput($preview['url'] === 'HTTPS://LIGHTSHUNT.COM/Q/29696' && count($writes)===$before, 'paired preview never writes');
 checkOutput(isset(lh_sign_change(array('action'=>'test','dedicated'=>false)+$form, $http)['error']), 'dedicated model required');
@@ -44,6 +63,15 @@ $start = lh_read_json('matrix.json')['start'];
 checkOutput(lh_sign_step($start, $http) && lh_sign_state()['active'], 'test starts');
 checkOutput(!lh_sign_step($start+15, $http) && !$model['isActive'] && !lh_sign_state()['active'], 'test expires');
 checkOutput(!empty(lh_sign_change(array('action'=>'enable')+$form, $http)['ok']), 'enable');
+$enabledCfg = lh_read_json('matrix.json');
+checkOutput(!empty(lh_sign_change(array('action'=>'save','station'=>'101.5','showtimes'=>true)+$form, $http)['ok']), 'save while enabled updates settings');
+$updatedCfg = lh_read_json('matrix.json');
+checkOutput($updatedCfg['station'] === '101.5' && $updatedCfg['showtimes'] === true
+    && $updatedCfg['mode'] === 'enable' && $updatedCfg['id'] === $enabledCfg['id']
+    && $updatedCfg['start'] === $enabledCfg['start'] && $updatedCfg['pair'] === $enabledCfg['pair'], 'save preserves enabled state');
+checkOutput(isset(lh_sign_change(array('action'=>'save','model'=>'Other')+$form, $http)['error']), 'save blocks model change while active');
+checkOutput(isset(lh_sign_change(array('action'=>'save','dedicated'=>false)+$form, $http)['error']), 'save blocks unconfirming dedicated while active');
+checkOutput(!empty(lh_sign_change(array('action'=>'save')+$form, $http)['ok']), 'restore station before preview check');
 checkOutput(lh_sign_step($now, $http) && $pixels === base64_decode($preview['rgb']), 'preview matches sign');
 $before = count($writes);
 checkOutput(lh_sign_step($now+1, $http) && count($writes)===$before, 'no repeat');

@@ -24,6 +24,8 @@
 #lh-pane-matrix [hidden] {display:none!important}
 #lh-pane-matrix #lh-m-state {font-weight:600}
 #lh-pane-matrix #lh-m-help:not(:empty), #lh-pane-matrix #lh-m-fit:not(:empty) {border-inline-start:4px solid #d88d0a;padding:.2rem .75rem;margin:.75rem 0}
+#lh-pane-matrix #lh-m-station { margin-bottom:.3rem; }
+#lh-pane-matrix #lh-m-station-note { margin:0 0 .85rem; }
 #lh-pane-matrix .lh-actions {margin:1rem 0 0}
 @media(max-width:780px){
  #lh-pane-matrix .lh-grid {display:flex;flex-direction:column;gap:0}
@@ -51,7 +53,8 @@
     <label for="lh-m-size">Panel size in pixels</label>
     <select id="lh-m-size"><option>64 × 16</option><option>64 × 32</option><option>64 × 64</option><option selected>128 × 32</option></select>
     <label for="lh-m-station">FM station in MHz</label>
-    <input type="text" id="lh-m-station" inputmode="decimal" maxlength="5" placeholder="99.7" autocomplete="off">
+    <input type="text" id="lh-m-station" inputmode="decimal" maxlength="5" placeholder="99.7" autocomplete="off" aria-describedby="lh-m-station-note">
+    <p id="lh-m-station-note" class="small">For your local LED matrix sign only. To set the FM station shown on your Light Hunt display page, open <a id="lh-m-edit-display" href="https://lightshunt.com/my-displays" target="_blank" rel="noopener noreferrer">Edit your display</a> under Visit on lightshunt.com.</p>
     <label for="lh-m-layout">Layout</label>
     <select id="lh-m-layout"><option value="split">QR beside text</option><option value="qr">Full panel QR</option><option value="text">Text only</option><option value="fm">Station only</option></select>
     <fieldset id="lh-m-fields"><legend class="h6">Live messages</legend>
@@ -86,6 +89,7 @@
 <p>Choose a dedicated RGB Channel model. Stop any other sign renderer and release the model in FPP first. Keep its channels out of your sequences.</p>
 <label class="lh-check"><input type="checkbox" id="lh-m-dedicated"> <span>Only Light Hunt uses this model. <strong>Testing and enabling it will change the actual panel.</strong></span></label>
 <div class="lh-actions">
+  <button type="button" id="lh-m-save" class="btn btn-outline-secondary" disabled>Save settings</button>
   <button type="button" id="lh-m-test" class="btn btn-outline-primary" disabled>Test for 15 seconds</button>
   <button type="button" id="lh-m-enable" class="btn btn-primary" disabled>Enable sign</button>
 </div>

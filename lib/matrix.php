@@ -163,6 +163,24 @@ function lh_sign_change($in, $http = null)
         $frame['rgb'] = base64_encode($frame['rgb']);
         return $frame;
     }
+    if ($action === 'save') {
+        $existing = lh_read_json('matrix.json');
+        if (is_array($existing) && !empty($existing['mode'])) {
+            if ($cfg['model'] !== ($existing['model'] ?? '')
+                || $cfg['width'] !== ($existing['width'] ?? null)
+                || $cfg['height'] !== ($existing['height'] ?? null)
+                || !$cfg['dedicated']) {
+                return array('error'=>'Release the current sign before changing the model.');
+            }
+            $frame = lh_sign_frame($cfg, array('kind'=>'station'));
+            if ($frame['warning']) return array('error'=>$frame['warning']);
+            foreach (array('pair', 'uuid', 'mode', 'id', 'start') as $keep) {
+                if (array_key_exists($keep, $existing)) $cfg[$keep] = $existing[$keep];
+            }
+        }
+        if (!lh_write_json('matrix.json', $cfg)) return array('error'=>lh_cant_save_message());
+        return array('ok'=>true);
+    }
     if (!in_array($action, array('enable','test'), true)) return array('error'=>'Choose a sign action.');
     if (empty($pair['displayId']) || empty($pair['uuid']) || !lh_daemon_running() || is_file(lh_file('stopped'))) {
         return array('error'=>'Pair this player and wait for its first report.');

@@ -51,8 +51,11 @@ function lh_matrix_model_error($m)
 
 function lh_matrix_player_error($st, $release = false)
 {
-    if (!is_string($st['version'] ?? null) || !preg_match('/^v?10\.2(?:\.0)?$/D', $st['version'])) {
-        return 'Live signs require FPP 10.2. You can still preview the sign.';
+    if (!is_string($st['version'] ?? null)
+        || !preg_match('/^v?(\d+)\.(\d+)(?:[.\-]|$)/D', $st['version'], $v)
+        || (int) $v[1] < 10
+        || ((int) $v[1] === 10 && (int) $v[2] < 2)) {
+        return 'Live signs require FPP 10.2 or later. You can still preview the sign.';
     }
     if (!lh_fpp_uuid($st)) return 'Wait for FPP to report the player ID.';
     if (!$release && ($st['mode_name'] ?? '') !== 'player') return 'Use the main FPP player for the live sign.';
