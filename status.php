@@ -56,9 +56,19 @@
         <label class="form-check-label" for="lh-vote-on">Let visitors pick the next song</label>
       </div>
       <p class="mb-2">Voting: <span id="lh-vote-state"></span></p>
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" id="lh-skip-on" aria-describedby="lh-skip-help">
+        <label class="form-check-label" for="lh-skip-on">Don't repeat a picked song</label>
+        <p class="form-text mt-0 mb-0" id="lh-skip-help">When a song visitors picked comes up again on its own within 30 minutes, the show goes on with the song after it. Your playlist stays as it is.</p>
+      </div>
+      <p class="mb-2 d-none" id="lh-command-line">Last command: <span id="lh-command"></span></p>
       <p class="form-text mb-0">
         Then finish in <a id="lh-vote-tools" href="https://lightshunt.com/for-owners/show" target="_blank" rel="noopener noreferrer">Show tools on Light Hunt</a>:
         match each song to your setlist and turn on <em>Let visitors vote</em>. Shuffled playlists get no ballots.
+      </p>
+      <p class="form-text mt-2 mb-0">
+        Falcon Player's schedule can open and close voting, and a button in the yard can ask for a song. Pick a <em>Light Hunt</em> command
+        in the scheduler or in Input/Output Setup, GPIO Inputs.
       </p>
     </div>
   </div>
@@ -219,6 +229,7 @@
     show('lh-error', !!message);
   }
 
+  var SKIP_HELP = $('lh-skip-help').textContent;
   var netWarn = '';
   function warn(message) {
     $('lh-warn').textContent = message;
@@ -303,7 +314,12 @@
       show('lh-next-line', !!s.upNext && s.pollerRunning && s.result === 'ok');
       $('lh-last').textContent = ago(s.lastReportAt);
       $('lh-viewers').textContent = s.viewers === null || s.viewers === undefined ? 'unknown' : s.viewers;
-      if (!voteBusy) { $('lh-vote-on').checked = !!s.votingEnabled; }
+      if (!voteBusy) {
+        $('lh-vote-on').checked = !!s.votingEnabled;
+        $('lh-skip-on').checked = !!s.skipRepeats;
+        $('lh-skip-on').disabled = !s.votingEnabled || s.canSkip === false;
+        $('lh-skip-help').textContent = s.canSkip === false ? 'This needs Falcon Player 10.2 or later.' : SKIP_HELP;
+      }
       var voteText = !s.votingEnabled ? VOTING.off : (!s.pollerRunning || stopped ? 'Not reporting' : VOTING[s.voting] || VOTING.waiting);
       showVoteText(voteText);
       if (s.votingEnabled && s.votingSeconds > 0) {
@@ -326,6 +342,8 @@
       }
     }
     show('lh-voting', s.paired && !revoked);
+    show('lh-command-line', !!s.command);
+    if (s.command) { $('lh-command').textContent = s.command.what + ', ' + ago(s.command.at) + '. ' + s.command.message; }
     show('lh-vote-unpaired', !s.paired || revoked);
     show('lh-schedule', s.paired && !revoked);
     // Keep polling while a code is waiting or the plugin is paired.
@@ -372,6 +390,18 @@
   $('lh-unpair').addEventListener('click', function () {
     if (!confirm('Remove the Light Hunt pairing from this Falcon Player?')) { return; }
     call('POST', 'unpair').then(function () { fail(''); refresh(); }).catch(function () { fail('Could not unpair. Try again.'); });
+  });
+
+  $('lh-skip-on').addEventListener('change', function () {
+    var on = $('lh-skip-on').checked;
+    voteBusy = true;
+    fail('');
+    call('POST', 'voting', { skipRepeats: on }).then(function (r) {
+      if (!r.ok) { fail(r.error); $('lh-skip-on').checked = !on; }
+    }).catch(function () {
+      fail('Could not save that. Try again.');
+      $('lh-skip-on').checked = !on;
+    }).then(function () { voteBusy = false; refresh(); });
   });
 
   $('lh-vote-on').addEventListener('change', function () {

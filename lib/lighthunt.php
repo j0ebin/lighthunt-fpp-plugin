@@ -14,9 +14,11 @@ namespace LightHunt;
 require_once __DIR__ . '/audience.php';
 require_once __DIR__ . '/show.php';
 require_once __DIR__ . '/announcements.php';
+require_once __DIR__ . '/commands.php';
+require_once __DIR__ . '/skip.php';
 
 const LH_REPO = 'lighthunt-fpp-plugin';
-const LH_VERSION = '1.0.1';
+const LH_VERSION = '1.1.0';
 const LH_KEY_RE = '/^lhr_[A-Za-z0-9_-]{43}$/';
 // Light Hunt calls a sender stale after 60 seconds (STALE_MS in api/_relay.ts), so this leaves room for two lost posts.
 const LH_HEARTBEAT_SECONDS = 20;
@@ -784,6 +786,10 @@ function lh_tick(&$S, $now, $io, $mono = null)
         }
     }
 
+    if (isset($io['vote'], $io['playlistRaw'], $io['command'])) {
+        lh_skip_follow($S, $fpp, $report, $io, $mono); // before Up next, which leaves out what will be skipped
+        $due = $due && !lh_skip_waiting($S);
+    }
     // Up next: the following songs in the running playlist, read from FPP at most once a minute.
     if (isset($io['playlist']) && $report['state'] !== 'off' && isset($report['showName'])) {
         $name = $report['showName'];
@@ -792,7 +798,7 @@ function lh_tick(&$S, $now, $io, $mono = null)
             $S['playlistName'] = $name;
             $S['playlistAt'] = $now;
         }
-        $next = lh_next_items($fpp, $S['playlist']);
+        $next = lh_skip_next($S, $fpp, lh_next_items($fpp, $S['playlist']));
         foreach ($next as $k => $item) {
             if (!isset($item['mediaFilename'])) {
                 continue;
@@ -888,7 +894,13 @@ function lh_tick(&$S, $now, $io, $mono = null)
     // Song voting rides on the same tick, after the report, so it acts on the flag Light Hunt just sent.
     // While Light Hunt is unreachable it makes no Light Hunt calls (they would fail too) but still finishes a
     // winner's intro and song: queueing those needs only FPP. A refused pairing (401) ends all of it.
-    $voting = lh_vote_tick($S, $fpp, $report, $cfg['key'], $io, $mono, $S['rejected'] !== $cfg['key'] && $S['lastOk'] !== false, $followed);
+    $online = $S['rejected'] !== $cfg['key'] && $S['lastOk'] !== false;
+    $voting = lh_skip_waiting($S) ? $S['votingWas'] : lh_vote_tick($S, $fpp, $report, $cfg['key'], $io, $mono, $online, $followed);
+    $S['votingWas'] = $voting;
+    if (isset($io['vote'], $io['playlistRaw'], $io['command'])) {
+        lh_skip_tick($S, $fpp, $report, $io, $mono);
+        lh_command_tick($S, $cfg['key'], $io, $mono, $online && !lh_skip_waiting($S));
+    }
 
     $display = lh_voting_display($S, $voting, $report, $mono);
     $S['show'] = lh_show_phase($fpp, $report, $S['intermission'], $S['show'] ?? null, $now, lh_show_zone());
@@ -912,6 +924,7 @@ function lh_tick(&$S, $now, $io, $mono = null)
         'playedTitle' => $V['playedTitle'] ?? null,
         'intermission' => $S['intermission'],
         'votingUntil' => lh_voting_deadline($S, $display, $report, $mono),
+        'canSkip' => lh_skip_version($fpp),
     );
     lh_write_status_if_needed($S, $now, $doc, $mono);
 }
@@ -1040,6 +1053,9 @@ function lh_vote_next_position($st, $playlist)
  */
 function lh_poll_seconds($S, $mono)
 {
+    if (!empty($S['skip']['fast'])) {
+        return LH_POLL_FAST_SECONDS;
+    }
     $c = $S['vote']['chain'];
     return $c !== null && $mono - $c['at'] < LH_VOTE_CHAIN_SECONDS ? LH_POLL_FAST_SECONDS : LH_POLL_SECONDS;
 }
@@ -1189,6 +1205,7 @@ function lh_vote_tick(&$S, $fpp, $report, $key, $io, $mono, $online = true, $fol
                 $V['catalogFor'] = $name;
                 $V['catalogAt'] = $mono;
                 $V['catalogCount'] = count($items);
+                lh_write_json('songs.json', array_column($items, 'name'), 0644); // the list a button's command offers
             } elseif ($r['code'] === 429) {
                 $V['catalogTry'] = $mono + lh_retry_after(isset($r['retryAfter']) ? $r['retryAfter'] : 0);
             } else {

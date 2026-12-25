@@ -53,6 +53,7 @@ function getEndpointslighthuntfppplugin()
         array('method' => 'POST', 'endpoint' => 'paircheck', 'callback' => 'lighthuntfpppluginPairCheck'),
         array('method' => 'POST', 'endpoint' => 'unpair', 'callback' => 'lighthuntfpppluginUnpair'),
         array('method' => 'POST', 'endpoint' => 'voting', 'callback' => 'lighthuntfpppluginVoting'),
+        array('method' => 'GET', 'endpoint' => 'songs', 'callback' => 'lighthuntfpppluginSongs'),
         array('method' => 'POST', 'endpoint' => 'schedulesync', 'callback' => 'lighthuntfpppluginScheduleSync'),
         array('method' => 'GET', 'endpoint' => 'feedbackpreview', 'callback' => 'lighthuntfpppluginFeedbackPreview'),
         array('method' => 'POST', 'endpoint' => 'feedback', 'callback' => 'lighthuntfpppluginFeedback'),
@@ -91,9 +92,12 @@ function lighthuntfpppluginStatus()
         'viewers' => $fresh && isset($status['viewers']) ? $status['viewers'] : null,
         'reason' => $fresh && isset($status['reason']) ? lh_reason_text($status['reason'], time()) : null,
         'votingEnabled' => lh_voting_enabled(),
+        'skipRepeats' => (lh_read_json('voting.json')['skipRepeats'] ?? false) === true,
+        'canSkip' => $fresh ? ($status['canSkip'] ?? null) : null,
         'voting' => $vote,
         'votingSeconds' => in_array($vote, array('vote', 'request'), true) ? min(25, $status['votingUntil'] - $mono) : 0,
         'upNext' => $fresh && $running ? ($status['upNext'] ?? null) : null,
+        'command' => $cfg ? lh_read_json('command.json') : null,
         'scheduleSyncEnabled' => lh_schedule_sync_enabled(),
         'scheduleSync' => lh_read_json('schedule-status.json'),
         'display' => null,
@@ -183,6 +187,7 @@ function lighthuntfpppluginSavePairing($key, $display, $status = null)
     if ($uuid !== null) {
         $cfg['uuid'] = $uuid;
     }
+    LightHunt\lh_command_forget();
     if (!lh_write_json('config.json', $cfg)) {
         return false;
     }
@@ -254,6 +259,9 @@ function lighthuntfpppluginUnpair()
     @unlink(lh_file('status.json'));
     // A later pairing, maybe to another display, starts with voting and schedule sync off again.
     @unlink(lh_file('voting.json'));
+    LightHunt\lh_command_forget();
+    @unlink(lh_file('command.json'));
+    @unlink(lh_file('songs.json'));
     @unlink(lh_file('handoff.json'));
     @unlink(lh_file('announcements.json'));
     @unlink(lh_file('announcement-last.json'));
@@ -299,22 +307,36 @@ function lighthuntfpppluginVoting()
 }
 
 /**
- * The owner's switch for song voting on this player. While it is off the plugin only reads what is
+ * {enabled} or {skipRepeats}. The owner's switch for song voting on this player. While it is off the plugin only reads what is
  * playing; on, it may tell FPP to play the visitors' pick next. Only a paired player can turn it on.
  */
 function lighthuntfpppluginVotingSet($in)
 {
+    $saved = lh_read_json('voting.json') ?: array();
+    if (isset($in['skipRepeats']) && is_bool($in['skipRepeats']) && !isset($in['enabled'])) {
+        if (!lh_config() || !lh_write_json('voting.json', array('skipRepeats' => $in['skipRepeats']) + $saved)) {
+            return array('ok' => false, 'error' => lh_config() ? lh_cant_save_message() : 'Pair this player with your display first.');
+        }
+        lh_log($in['skipRepeats'] ? 'A picked song skips its own turn' : 'A picked song plays again on its own turn');
+        return array('ok' => true, 'skipRepeats' => $in['skipRepeats']);
+    }
     if (!isset($in['enabled']) || !is_bool($in['enabled'])) {
         return array('ok' => false, 'error' => 'enabled must be true or false');
     }
     if ($in['enabled'] && !lh_config()) {
         return array('ok' => false, 'error' => 'Pair this player with your display first.');
     }
-    if (!lh_write_json('voting.json', array('enabled' => $in['enabled'], 'changedAt' => gmdate('c')))) {
+    if (!lh_write_json('voting.json', array('enabled' => $in['enabled'], 'changedAt' => gmdate('c')) + $saved)) {
         return array('ok' => false, 'error' => lh_cant_save_message());
     }
     lh_log($in['enabled'] ? 'Song voting turned on in the plugin page' : 'Song voting turned off in the plugin page');
     return array('ok' => true, 'enabled' => $in['enabled']);
+}
+
+// GET /api/plugin/lighthunt-fpp-plugin/songs: the list in Falcon Player's "Light Hunt - Request Song" command.
+function lighthuntfpppluginSongs()
+{
+    return json(LightHunt\lh_command_songs());
 }
 
 // GET /api/plugin/lighthunt-fpp-plugin/feedbackpreview

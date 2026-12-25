@@ -109,6 +109,10 @@ while (!lh_orphaned(__FILE__)) {
         $voice = @proc_open(array(PHP_BINARY, __DIR__ . '/voice-run.php', (string) getmypid()),
             array(0 => array('file', '/dev/null', 'r'), 1 => STDOUT, 2 => STDERR), $pipes);
     }
+    if (\LightHunt\lh_skip_waiting($state)) { // a jump waits in FPP: these can take seconds, and a stop has to be seen in time
+        sleep(1);
+        continue;
+    }
     try {
         lh_doctor_tick($doctor, time(), $mono, $doctorIo);
     } catch (\Throwable $e) {

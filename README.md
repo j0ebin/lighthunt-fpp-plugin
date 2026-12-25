@@ -44,6 +44,21 @@ It skips shuffled playlists: FPP 10 says so in its status, FPP 7, 8 and 9 only i
 
 **Overview** shows the title from the display page and hides the playlist prediction while a ballot can change it. A queued winner takes precedence. The plugin waits for a second reading of the song length and a matching ballot before showing **Ballot open**. An invitation lasts at most 25 seconds without a refresh. A ballot invitation also ends at the local claim cutoff. Older servers can still run voting without confirming an open ballot on this page.
 
+### On a schedule, or from a button
+
+Falcon Player lists two commands from this plugin after its next restart. Use them wherever FPP takes a command: the scheduler, a GPIO input, a playlist row.
+
+- **Light Hunt - Voting**: voting on, voting off, view only on, view only off, or clear the line. On and off are the same as Resume and Pause in Show tools. They never turn on voting that the owner switched off there.
+- **Light Hunt - Request Song**: asks for one song, for a button in the yard. It joins the visitors' line under the same rules. A button counts as one visitor for its song, so pressing it again while that song waits does nothing. It needs a show that takes requests, not votes.
+
+FPP waits until a command's script ends, so the scripts (`commands/*.sh`) only leave a note in the data folder. The poller sends it to `POST /api/relay/vote/command` within about 5 seconds. While Light Hunt is out of reach, a voting command waits up to 12 hours and a request 2 minutes. The Voting tab shows the last command and what came of it.
+
+### Don't repeat a picked song (off by default, FPP 10.2)
+
+A pick plays early, and then once more when the playlist reaches it. With **Don't repeat a picked song** ticked, the show skips that second time if it comes within 30 minutes, once. Near the end of the song before it, the plugin inserts a playlist of one row, FPP's own `Start Playlist At Item` for the running show. FPP then moves inside the show: no song is cut off, the playlist file stays as it is, and the schedule still ends the show on time. A pause before the skipped song goes with it. A command or script in the way is never skipped, and then the song plays. The song's own intro goes with it too.
+
+The plugin leaves the show alone when the playlist is shuffled, has three rows or fewer, holds a nested playlist, a row that is switched off or a "play once" row, or plays a set number of loops. It also does nothing while the show is stopping, in the last minute before the schedule stops it, while the show plays on top of another list, or until the show has started over once after the plugin itself started. After an internet outage a pick may play twice. A Stop pressed in the last two seconds before a skip can get lost, so press it again if the show goes on. FPP holds one inserted playlist at a time, so a skip or a pick can push out one you insert yourself with Insert Playlist After Current.
+
 ## Tune To matrix sign
 
 Live output requires FPP 10.2 in player mode. Other players can preview layouts. Show tools on lightshunt.com also offers a QR image as a PNG.
@@ -125,7 +140,7 @@ Only after you pair. Every 5 seconds the plugin reads `http://127.0.0.1/api/fppd
   "upNext": [
     { "name": "Wizards in Winter.fseq", "mediaFilename": "Wizards in Winter.mp3", "mediaTitle": "Wizards in Winter", "mediaArtist": "Trans-Siberian Orchestra" }
   ],
-  "relayVersion": "1.0.1"
+  "relayVersion": "1.1.0"
 }
 ```
 
@@ -147,7 +162,7 @@ The **Send feedback** card on the plugin page posts to `https://lightshunt.com/a
   "message": "What you typed",
   "email": "only if you typed one",
   "context": {
-    "pluginVersion": "1.0.1",
+    "pluginVersion": "1.1.0",
     "fppVersion": "10.2",
     "fppBranch": "master",
     "phpVersion": "8.2.12",
@@ -184,7 +199,7 @@ On the player, the key lives in `plugindata/lighthunt-fpp-plugin/config.json` (m
 
 ## Tests
 
-Run `php tests/run.php`, `php tests/announcements.php`, `php tests/voice.php`, `php tests/show.php`, `php tests/matrix-render.php` and `php tests/matrix.php`. The last suite also runs the overlay adapter tests. These tests require no physical outputs. In the website checkout, run `npx tsx scripts/fpp-standin/rehearse.ts` to exercise the PHP poller against a loopback server. It repeats the show with Announcement Assistant missing, busy and available. Each run checks the intro and winner across a restart, a pause, an outage and repeated playback.
+Run `php tests/run.php`, `php tests/announcements.php`, `php tests/voice.php`, `php tests/show.php`, `php tests/matrix-render.php` and `php tests/matrix.php`. The last suite also runs the overlay adapter tests. These tests require no physical outputs. In the website checkout, `npm run ci:local` runs every suite in `tests/`, and so does the check on each pull request. Run `npx tsx scripts/fpp-standin/rehearse.ts` to exercise the PHP poller against a loopback server. It repeats the show with Announcement Assistant missing, busy and available. Each run checks the intro and winner across a restart, a pause, an outage and repeated playback.
 
 For a PHP version check with Docker:
 

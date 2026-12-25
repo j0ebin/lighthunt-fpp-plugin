@@ -1,0 +1,29 @@
+[
+  {
+    "name": "Light Hunt - Voting",
+    "script": "voting.sh",
+    "args": [
+      {
+        "name": "action",
+        "type": "string",
+        "description": "What to do",
+        "contents": ["Voting on", "Voting off", "View only on", "View only off", "Clear the line"],
+        "default": "Voting on",
+        "optional": false
+      }
+    ]
+  },
+  {
+    "name": "Light Hunt - Request Song",
+    "script": "request.sh",
+    "args": [
+      {
+        "name": "song",
+        "type": "string",
+        "description": "Song",
+        "contentListUrl": "api/plugin/lighthunt-fpp-plugin/songs",
+        "optional": false
+      }
+    ]
+  }
+]

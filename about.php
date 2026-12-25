@@ -23,6 +23,7 @@
     <li>The plugin also sends the sequence and audio file names in the running playlist, so Light Hunt can match them to your setlist and build a ballot.</li>
     <li>Near the end of each song it asks Light Hunt which song won. If one did, it runs Falcon Player's own <em>Insert Playlist After Current</em> command for that one song, so it plays next. The song that is playing always finishes.</li>
     <li>It then reports whether the winner played.</li>
+    <li>If you schedule a <em>Light Hunt</em> command or wire one to a button, the plugin sends that command, and for a request the song's file name.</li>
   </ul>
   <p>Light Hunt can only choose a song from the playlist that is running. Voting skips shuffled playlists. Turning off voting stops new rounds. The player finishes an intro and song it already queued. It saves the pending vote, player ID, playlist details and a pairing fingerprint locally so a poller restart can resume an intro without repeating an insert.</p>
 

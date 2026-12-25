@@ -20,7 +20,7 @@
 			},
 			{
 				"to": "lightshunt.com",
-				"what": "Only with voting enabled on the player, the plugin requests ballot status, sends the running playlist's sequence and audio file names for matching, and reports what happened to the winner.",
+				"what": "Only with voting enabled on the player, the plugin requests ballot status, sends the running playlist's sequence and audio file names for matching, and reports what happened to the winner. It also sends a Light Hunt command you schedule or wire to a button, with the song's file name for a request.",
 				"why": "to show visitors a ballot and play the song they pick next",
 				"alwaysOn": false
 			},
@@ -114,6 +114,13 @@
 				"where": "plugindata/lighthunt-fpp-plugin/handoff.json"
 			},
 			{
+				"what": "The last Light Hunt command and its answer, commands waiting to be sent, and the file names of the songs visitors can pick",
+				"about": "operator",
+				"keptDays": null,
+				"canDelete": true,
+				"where": "plugindata/lighthunt-fpp-plugin/command.json, songs.json and command-* files"
+			},
+			{
 				"what": "Selected Announcement Assistant slots, timing rules, a pairing fingerprint, recent event hashes, the last request and seven nights of local request counts. Temporary tip notices contain no names or amounts.",
 				"about": "operator",
 				"keptDays": null,
@@ -122,7 +129,7 @@
 			}
 		],
 		"sensors": [],
-		"remoteAccess": "When voting is on, the plugin can queue the winning song and its optional intro from the current playlist. Anyone with access to the FPP web interface can enable announcements, request a local recording and control a dedicated sign on FPP 10.2. With automatic thanks enabled, a confirmed tip can prompt a local request. Only the player chooses recordings. Matrix QR links identify scans from the sign.",
+		"remoteAccess": "When voting is on, the plugin can queue the winning song and its optional intro from the current playlist. If you tick it, the plugin also moves the running show past a song visitors just heard. Anyone with access to the FPP web interface can enable announcements, request a local recording and control a dedicated sign on FPP 10.2. With automatic thanks enabled, a confirmed tip can prompt a local request. Only the player chooses recordings. Matrix QR links identify scans from the sign.",
 		"systemChanges": [
 			{
 				"kind": "service",
