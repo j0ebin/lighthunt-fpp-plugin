@@ -4,6 +4,8 @@
        d-none, so every hidden section showed at once, and the status badges came out blank.
        Same values as Bootstrap 5.3: FPP 10 looks unchanged. */
     #lh-root .d-none { display: none !important; }
+    /* FPP 10 draws checkboxes 27 px wide where Bootstrap leaves 24, so a box touched its label (seen on FPP 10.2). */
+    #lh-root .form-check-input { margin-right: .5rem; }
     #lh-root .text-bg-success { color: #fff; background-color: #198754; }
     #lh-root .text-bg-warning { color: #000; background-color: #ffc107; }
     #lh-root .text-bg-danger { color: #fff; background-color: #dc3545; }
@@ -35,12 +37,19 @@
       <button type="button" class="nav-link" id="lh-tab-announcements" role="tab" aria-controls="lh-pane-announcements" aria-selected="false">Announcements</button>
     </li>
     <li class="nav-item" role="presentation">
+      <button type="button" class="nav-link d-none" id="lh-tab-lights" role="tab" aria-controls="lh-pane-lights" aria-selected="false">Lights</button>
+    </li>
+    <li class="nav-item" role="presentation">
       <button type="button" class="nav-link" id="lh-tab-doctor" role="tab" aria-controls="lh-pane-doctor" aria-selected="false">Show doctor</button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button type="button" class="nav-link d-none" id="lh-tab-audio" role="tab" aria-controls="lh-pane-audio" aria-selected="false">Phone audio</button>
     </li>
   </ul>
 
   <div id="lh-error" class="alert alert-danger d-none" role="alert"></div>
   <div id="lh-warn" class="alert alert-warning d-none" role="status"></div>
+  <div id="lh-stats-note" class="alert alert-info d-none" role="status">Only counting your show. Voting, phone audio, visitor lights, Tune To, announcements and automatic thanks are paused.</div>
 
   <div id="lh-pane-vote" role="tabpanel" aria-labelledby="lh-tab-vote" class="d-none">
     <p id="lh-vote-unpaired" class="d-none">Pair this player on the Overview tab to use voting.</p>
@@ -53,8 +62,9 @@
       </p>
       <div class="form-check form-switch mb-2">
         <input class="form-check-input" type="checkbox" role="switch" id="lh-vote-on">
-        <label class="form-check-label" for="lh-vote-on">Let visitors pick the next song</label>
+        <label class="form-check-label" for="lh-vote-on">Send my song names and follow the voting switch in Show tools</label>
       </div>
+      <p class="form-text mt-0">On once this player is paired. Turn it off and this player sends no song names and never plays a visitors' pick, whatever Show tools says.</p>
       <p class="mb-2">Voting: <span id="lh-vote-state"></span></p>
       <div class="form-check mb-2">
         <input class="form-check-input" type="checkbox" id="lh-skip-on" aria-describedby="lh-skip-help">
@@ -63,8 +73,9 @@
       </div>
       <p class="mb-2 d-none" id="lh-command-line">Last command: <span id="lh-command"></span></p>
       <p class="form-text mb-0">
-        Then finish in <a id="lh-vote-tools" href="https://lightshunt.com/for-owners/show" target="_blank" rel="noopener noreferrer">Show tools on Light Hunt</a>:
-        match each song to your setlist and turn on <em>Let visitors vote</em>. Shuffled playlists get no ballots.
+        Your songs appear in <a id="lh-vote-tools" href="https://lightshunt.com/for-owners/show" target="_blank" rel="noopener noreferrer">Show tools on Light Hunt</a>
+        within a few minutes, from the playlist that is running or tonight's scheduled one. Check them there and turn on
+        <em>Let visitors vote</em>. Shuffled playlists get no ballots.
       </p>
       <p class="form-text mt-2 mb-0">
         Falcon Player's schedule can open and close voting, and a button in the yard can ask for a song. Pick a <em>Light Hunt</em> command
@@ -72,11 +83,14 @@
       </p>
     </div>
   </div>
+  <?php require __DIR__ . '/shoutout-lights.php'; ?>
 
   </div>
 
   <?php require __DIR__ . '/matrix.php'; ?>
   <?php require __DIR__ . '/announcements.php'; ?>
+  <?php require __DIR__ . '/phone-audio.php'; ?>
+  <?php require __DIR__ . '/lights.php'; ?>
 
   <div id="lh-pane-doctor" role="tabpanel" aria-labelledby="lh-tab-doctor" class="d-none">
     <div class="card mb-3">
@@ -174,6 +188,22 @@
     </div>
   </div>
 
+  <div id="lh-stats" class="card mb-3">
+    <div class="card-body">
+      <h2 class="h5 card-title">Light Show Stats</h2>
+      <p>For shows that use Remote Falcon or no voting at all. Your show is counted, and nothing from this player is shown. If your Light Hunt page is linked to Remote Falcon, that song and voting still show.</p>
+      <div class="form-check form-switch mb-2">
+        <input class="form-check-input" type="checkbox" role="switch" id="lh-stats-on" aria-describedby="lh-stats-help">
+        <label class="form-check-label" for="lh-stats-on">Only count my show in Light Show Stats</label>
+      </div>
+      <p class="form-text mb-0" id="lh-stats-help">
+        Sends the songs you play, and once a day how many pixels, outputs and controllers you have. No addresses or names of your equipment.
+        Voting, phone audio, visitor lights, Tune To, announcements, automatic thanks, schedule hours and the Show doctor summary stop.
+        Turn this off and your earlier settings come back. Counting then stops until Light Hunt tells you it counts shows like yours. If it already told you, counting carries on, and you can stop it in Show tools.
+      </p>
+    </div>
+  </div>
+
   <div id="lh-feedback" class="card mb-3">
     <div class="card-body">
       <h2 class="h5 card-title">Send feedback</h2>
@@ -217,6 +247,7 @@
 
   function call(method, path, body) {
     var opts = { method: method, headers: { 'Accept': 'application/json' } };
+    if (method !== 'GET') { opts.headers['X-LightHunt-Manual'] = '1'; } // no other website can add this, so none can press a button here
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
@@ -255,7 +286,8 @@
     off: 'Off on this player.',
     waiting: 'Waiting for an open ballot or request list.',
     shuffled: 'On, but this playlist is shuffled, so no ballots open. Turn off shuffle to use voting.',
-    setup: 'On. Light Hunt has your song list. Turn on voting in Show tools.',
+    setup: 'Ready. Light Hunt has your song list. Turn on voting in Show tools.',
+    held: 'Waiting for you. This player was paired before voting needed one switch, and voting is already on in Show tools. Turn this switch off and on again, or turn voting off and on in Show tools, and visitors can pick songs.',
     paused: 'Paused on Light Hunt. Unpause it in Show tools.',
     vote: 'Ballot open. Visitors can vote now.',
     request: 'Requests open. Visitors can add a song to the queue.',
@@ -280,10 +312,16 @@
     $('lh-vote-summary').textContent = text;
   }
   var schedBusy = false;
+  var statsBusy = false;
+  var statsOn = false;
 
   function render(s) {
     $('lh-version').textContent = s.version;
     window.lhTuneTo.update(s);
+    if (statsOn !== !!s.statsOnly) { statsOn = !!s.statsOnly; docLoaded = false; $('lh-doc-report').checked = false; }
+    if (!statsBusy) { $('lh-stats-on').checked = statsOn; }
+    show('lh-stats-note', statsOn);
+    $('lh-vote-on').disabled = $('lh-sched-on').disabled = $('lh-doc-report').disabled = statsOn;
     var revoked = s.paired && s.result === 'revoked';
     show('lh-revoked', revoked);
     show('lh-unpaired', (!s.paired || revoked) && !s.pending);
@@ -303,7 +341,7 @@
       $('lh-display').href = d.url || '#';
       var r = !s.pollerRunning ? ['The background poller is not running. It starts with Falcon Player; if this stays, restart Falcon Player.', 'text-bg-danger']
         : (s.result === null ? ['Starting...', 'text-bg-secondary'] : (RESULTS[s.result] || RESULTS.ok));
-      $('lh-result').textContent = r[0];
+      $('lh-result').textContent = statsOn && r === RESULTS.ok ? (s.reason ? 'Waiting' : 'Counting') : r[0];
       $('lh-result').className = 'badge ' + r[1];
       // The server sends a reason only when there is a problem to explain (offline, a copied card, a multisync remote).
       $('lh-reason').textContent = s.pollerRunning && s.reason ? s.reason : '';
@@ -316,9 +354,9 @@
       $('lh-viewers').textContent = s.viewers === null || s.viewers === undefined ? 'unknown' : s.viewers;
       if (!voteBusy) {
         $('lh-vote-on').checked = !!s.votingEnabled;
-        $('lh-skip-on').checked = !!s.skipRepeats;
+        $('lh-skip-on').checked = !!s.skipRepeats && s.canSkip !== false;
         $('lh-skip-on').disabled = !s.votingEnabled || s.canSkip === false;
-        $('lh-skip-help').textContent = s.canSkip === false ? 'This needs Falcon Player 10.2 or later.' : SKIP_HELP;
+        $('lh-skip-help').textContent = s.canSkip === false ? 'This works on Falcon Player 10.2 and 10.3 only. It is not ready for newer versions yet, so there a picked song plays again when its own turn comes.' : SKIP_HELP;
       }
       var voteText = !s.votingEnabled ? VOTING.off : (!s.pollerRunning || stopped ? 'Not reporting' : VOTING[s.voting] || VOTING.waiting);
       showVoteText(voteText);
@@ -342,9 +380,14 @@
       }
     }
     show('lh-voting', s.paired && !revoked);
+    show('lh-tab-audio', !!s.audioTab); // only when Light Hunt says phone audio is open for this show, or it is on or stopped here
     show('lh-command-line', !!s.command);
     if (s.command) { $('lh-command').textContent = s.command.what + ', ' + ago(s.command.at) + '. ' + s.command.message; }
     show('lh-vote-unpaired', !s.paired || revoked);
+    // Only for a show that has shout-outs, which Light Hunt tells the player with a ballot.
+    var shoutouts = s.paired && !revoked && !!s.shoutouts;
+    if (shoutouts && $('lh-sl').classList.contains('d-none')) { window.lhShoutLights.load(true); }
+    show('lh-sl', shoutouts);
     show('lh-schedule', s.paired && !revoked);
     // Keep polling while a code is waiting or the plugin is paired.
     clearTimeout(timer);
@@ -389,7 +432,7 @@
 
   $('lh-unpair').addEventListener('click', function () {
     if (!confirm('Remove the Light Hunt pairing from this Falcon Player?')) { return; }
-    call('POST', 'unpair').then(function () { fail(''); refresh(); }).catch(function () { fail('Could not unpair. Try again.'); });
+    call('POST', 'unpair').then(function (r) { fail(r && r.ok === false ? (r.error || 'Could not unpair. Try again.') : ''); refresh(); }).catch(function () { fail('Could not unpair. Try again.'); });
   });
 
   $('lh-skip-on').addEventListener('change', function () {
@@ -402,6 +445,18 @@
       fail('Could not save that. Try again.');
       $('lh-skip-on').checked = !on;
     }).then(function () { voteBusy = false; refresh(); });
+  });
+
+  $('lh-stats-on').addEventListener('change', function () {
+    var on = $('lh-stats-on').checked;
+    statsBusy = true;
+    fail('');
+    call('POST', 'statsonly', { enabled: on }).then(function (r) {
+      if (!r.ok) { fail(r.error); $('lh-stats-on').checked = !on; }
+    }).catch(function () {
+      fail('Could not change that setting. Try again.');
+      $('lh-stats-on').checked = !on;
+    }).then(function () { statsBusy = false; refresh(); });
   });
 
   $('lh-vote-on').addEventListener('change', function () {
@@ -593,7 +648,7 @@
     loadDesign();
   }
 
-  var tabs = ['main', 'vote', 'matrix', 'announcements', 'doctor'];
+  var tabs = ['main', 'vote', 'matrix', 'announcements', 'lights', 'doctor', 'audio'];
   function selectTab(name) {
     tabs.forEach(function (tab) {
       var active = tab === name;
@@ -603,22 +658,28 @@
       button.tabIndex = active ? 0 : -1;
       show('lh-pane-' + tab, active);
     });
+    if (name === 'vote') { window.lhShoutLights.load(); }
+    if (name === 'audio') { window.lhPhoneAudio.load(); }
     if (name === 'matrix') { $('lh-m-refresh').click(); }
     if (name === 'doctor') { window.lhTuneTo.doctor(); }
     if (name === 'doctor' && !docLoaded) { loadDoctor(); }
     if (name === 'announcements') { $('lh-aa-refresh').click(); }
+    if (name === 'lights') { window.lhLights.load(); }
   }
-  tabs.forEach(function (name, i) {
+  tabs.forEach(function (name) {
     var tab = $('lh-tab-' + name);
     tab.addEventListener('click', function () { selectTab(name); });
     tab.addEventListener('keydown', function (e) {
-      var next = e.key === 'ArrowLeft' ? (i + tabs.length - 1) % tabs.length
-        : e.key === 'ArrowRight' ? (i + 1) % tabs.length
-        : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+      // Lights is hidden for most shows, and an arrow key must not land on it.
+      var open = tabs.filter(function (t) { return !$('lh-tab-' + t).classList.contains('d-none'); });
+      var i = open.indexOf(name);
+      var next = e.key === 'ArrowLeft' ? (i + open.length - 1) % open.length
+        : e.key === 'ArrowRight' ? (i + 1) % open.length
+        : e.key === 'Home' ? 0 : e.key === 'End' ? open.length - 1 : -1;
       if (next < 0) { return; }
       e.preventDefault();
-      selectTab(tabs[next]);
-      $('lh-tab-' + tabs[next]).focus();
+      selectTab(open[next]);
+      $('lh-tab-' + open[next]).focus();
     });
   });
 

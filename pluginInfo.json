@@ -2,7 +2,7 @@
 	"repoName": "lighthunt-fpp-plugin",
 	"name": "Light Hunt - Now Playing",
 	"author": "Light Hunt (lightshunt.com)",
-	"description": "Show what's playing on Light Hunt, let visitors pick the next song and play local recordings with Announcement Assistant on compatible players. Time announcements and a dedicated Tune To sign to your show. Live signs require FPP 10.2 or later. Voting, signs and announcements start off.",
+	"description": "Show what's playing on Light Hunt, let visitors pick the next song and play local recordings with Announcement Assistant on compatible players. Time announcements and a dedicated Tune To sign to your show. Live signs require FPP 10.2 or later. Signs and announcements start off. Voting and phone audio follow the switches in Show tools on lightshunt.com. Visitors change your lights only once you set up the Lights tab.",
 	"homeURL": "https://github.com/j0ebin/lighthunt-fpp-plugin",
 	"srcURL": "https://github.com/j0ebin/lighthunt-fpp-plugin.git",
 	"bugURL": "https://github.com/j0ebin/lighthunt-fpp-plugin/issues",
@@ -10,17 +10,23 @@
 	"allowUpdates": 1,
 	"releaseNotesStyle": "gitHistory",
 	"privacy": {
-		"summary": "Once paired, sends the song now playing, its artist and time left, the next songs, and the playlist name to lightshunt.com. This appears on your public Light Hunt display page. Unless you switch it off, it also sends a Show doctor summary: each check's name and result and the names it is about, never IP addresses.",
+		"summary": "Once paired, sends the song now playing, its artist and time left, the next songs, and the playlist name to lightshunt.com. This appears on your public Light Hunt display page. Unless you switch it off, it also sends a Show doctor summary: each check's name and result and the names it is about, never IP addresses. If you choose Only count my show in Light Show Stats (off unless you choose it), the song reports are marked to be counted and never shown, the next songs are left out, and once a day it sends how many pixels, outputs and controllers of each type you have, never addresses or names of your equipment. Voting, the sign, announcements, automatic thanks, schedule hours and the Show doctor summary then stop.",
 		"sends": [
 			{
 				"to": "lightshunt.com",
-				"what": "pairing key, song title and artist, file names, play state, time left, the next songs in the playlist, playlist name, plugin version and whether the player accepts tip notices",
+				"what": "pairing key, song title and artist, file names, play state, time left, the next songs in the playlist, playlist name, plugin version, Falcon Player version and whether the player accepts tip notices",
 				"why": "to show what is playing on your public Light Hunt display page and return a temporary tip ID when automatic thanks are enabled",
 				"alwaysOn": false
 			},
 			{
 				"to": "lightshunt.com",
-				"what": "Only with voting enabled on the player, the plugin requests ballot status, sends the running playlist's sequence and audio file names for matching, and reports what happened to the winner. It also sends a Light Hunt command you schedule or wire to a button, with the song's file name for a request.",
+				"what": "only while paired and Only count my show in Light Show Stats is turned on (it starts off): the same song report, marked stats only, without the next songs; and once a day the number of pixels, the number of outputs, and the number of controllers of each type (E1.31, ArtNet, DDP, KiNet, Twinkly, pixel string boards, LED panels, serial), counted from Falcon Player's channel output settings. Never IP addresses, host names, descriptions or model names.",
+				"why": "to count your show in Light Show Stats without showing anything this player sends",
+				"alwaysOn": false
+			},
+			{
+				"to": "lightshunt.com",
+				"what": "Once the player is paired, the plugin sends the sequence and audio file names of the running playlist, or with no show running of tonight's first scheduled playlist, so Light Hunt can list your songs for you. Turn off the switch on the Voting tab and it sends none. Only while voting is also on in Show tools on lightshunt.com does it request ballot status, play the visitors' pick next and report what happened to it. It also sends a Light Hunt command you schedule or wire to a button, with the song's file name for a request. If you pick a singing prop for shout-outs, it sends what kind it is, such as a tree.",
 				"why": "to show visitors a ballot and play the song they pick next",
 				"alwaysOn": false
 			},
@@ -46,6 +52,24 @@
 				"to": "lightshunt.com",
 				"what": "only while paired and the nightly schedule sync switch is turned on (it starts off): enabled playlist names, start/end dates, nightly clock or sun-relative hours, and active days of the week from Falcon Player's schedule",
 				"why": "to keep your public Light Hunt display hours in sync with Falcon Player after you confirm which playlists to use in Show tools",
+				"alwaysOn": false
+			},
+			{
+				"to": "lightshunt.com",
+				"what": "once paired, a short question to Light Hunt every 15 minutes (every minute once phone audio is open for your show) about whether it is on, with the name of the sound file that is playing then. Only after you accept the terms and turn phone audio on in Show tools on lightshunt.com: the sound files of your scheduled and running playlists with their names, sizes, lengths and fingerprints, sent by the player by itself to Light Hunt's own file storage, and which sound file is playing, the moment it started and which one comes next. Stop sending on the Phone audio tab ends all of it on this player",
+				"why": "so visitors at your show can hear it on their phones in step with the lights, once you also turn that on in Show tools",
+				"alwaysOn": false
+			},
+			{
+				"to": "lightshunt.com",
+				"what": "each time you open the plugin page: a question whether visitor lights are open for your show, with this player's pairing key. Only for a show with visitor lights: one word for what your WLED controller is doing (ready, show, dark, ...) and the names of the sections you ticked, every few seconds while it is on. Never its address, your presets or your colors.",
+				"why": "to let people at your show pick a color, and to tell them when they can't",
+				"alwaysOn": false
+			},
+			{
+				"to": "the WLED controller you name, on your own network",
+				"what": "only with visitor lights on: a color for the sections you ticked, with a timer that puts your own look back, and up to two presets with Light Hunt in their names",
+				"why": "to show the color a visitor picked for up to 45 seconds, or a color battle for about 70 seconds if you set battles in Show tools",
 				"alwaysOn": false
 			}
 		],
@@ -79,6 +103,13 @@
 				"where": "plugindata/lighthunt-fpp-plugin/doctor-results.json, doctor-settings.json and doctor-404"
 			},
 			{
+				"what": "whether Only count my show is turned on",
+				"about": "operator",
+				"keptDays": null,
+				"canDelete": true,
+				"where": "plugindata/lighthunt-fpp-plugin/stats.json"
+			},
+			{
 				"what": "whether nightly schedule sync is turned on and the last sync status",
 				"about": "operator",
 				"keptDays": null,
@@ -107,18 +138,39 @@
 				"where": "plugin log"
 			},
 			{
-				"what": "Pending intro and winning song, vote result, song and playlist identifiers, player ID and a pairing fingerprint for recovery if the poller restarts",
+				"what": "Pending intro and winning song, vote result, song and playlist identifiers, player ID and a pairing fingerprint for recovery if the poller restarts, and which play the open ballot belongs to",
 				"about": "operator",
 				"keptDays": null,
 				"canDelete": true,
-				"where": "plugindata/lighthunt-fpp-plugin/handoff.json"
+				"where": "plugindata/lighthunt-fpp-plugin/handoff.json and a temporary round file beside the status file"
 			},
 			{
 				"what": "The last Light Hunt command and its answer, commands waiting to be sent, and the file names of the songs visitors can pick",
 				"about": "operator",
 				"keptDays": null,
 				"canDelete": true,
-				"where": "plugindata/lighthunt-fpp-plugin/command.json, songs.json and command-* files"
+				"where": "plugindata/lighthunt-fpp-plugin/command.json, songs.json, songs-sound and command-* files"
+			},
+			{
+				"what": "Whether song voting is on or off on this player, whether a picked song may skip its own turn, and when you last changed that",
+				"about": "operator",
+				"keptDays": null,
+				"canDelete": true,
+				"where": "plugindata/lighthunt-fpp-plugin/voting.json"
+			},
+			{
+				"what": "Phone audio: whether you stopped it on this player, what Light Hunt last said about it, how far the sending of your songs has come with the file names it could not send, the songs you deleted in Show tools so they are not sent again, and the song playing now with its start time",
+				"about": "operator",
+				"keptDays": null,
+				"canDelete": true,
+				"where": "plugindata/lighthunt-fpp-plugin/audio.json, audio-stopped, audio-site.json, audio-open.json, audio-songs.json, audio-removed.json, and a temporary audio-live file beside the status file"
+			},
+			{
+				"what": "Shout-outs: the lights you ticked for them, the ids of the last 50 played so none plays twice, and for up to 30 minutes each visitor's spoken clip with its one-row playlist and a short light sequence",
+				"about": "operator",
+				"keptDays": null,
+				"canDelete": true,
+				"where": "plugindata/lighthunt-fpp-plugin/shoutout.json and shoutout-lights.json, and lighthunt-say-* files in music and playlists, lighthunt-glow.fseq in sequences"
 			},
 			{
 				"what": "Selected Announcement Assistant slots, timing rules, a pairing fingerprint, recent event hashes, the last request and seven nights of local request counts. Temporary tip notices contain no names or amounts.",
@@ -126,6 +178,13 @@
 				"keptDays": null,
 				"canDelete": true,
 				"where": "plugindata/lighthunt-fpp-plugin/announcements.json, announcement-last.json, voice-history.json and a temporary support file beside the status file"
+			},
+			{
+				"what": "With visitor lights: your WLED controller's address, the sections you ticked, and a copy of its presets from before Light Hunt added one",
+				"about": "operator",
+				"keptDays": null,
+				"canDelete": true,
+				"where": "plugindata/lighthunt-fpp-plugin/lights.json, lights-presets-* files and a temporary lights-live file beside the status file"
 			}
 		],
 		"sensors": [],
@@ -133,7 +192,7 @@
 		"systemChanges": [
 			{
 				"kind": "service",
-				"what": "Runs the PHP poller with FPP. Separate PHP workers handle the sign and automatic announcement requests. They stop with the poller."
+				"what": "Runs the PHP poller with FPP. Separate PHP workers handle the sign, automatic announcement requests and phone audio (one that asks Light Hunt whether phone audio is on and reports the playing song while it is, one that sends your songs while Show tools says so). They stop with the poller."
 			}
 		],
 		"closedCode": false,

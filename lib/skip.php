@@ -4,9 +4,12 @@
  * minutes later. Off until the owner ticks it.
  *
  * In the last seconds of a song, when the next row is one visitors just heard, a one-row playlist goes in after it. That
- * row runs Falcon Player's own "Start Playlist At Item" on the running show, which moves inside it: nothing is cut off, the
- * show's file is not touched, and its schedule keeps its end time (watched on a Pi 4, FPP 10.2, 2026-12-24). FPP 7 to 9
- * lose the jump when it comes from inside an inserted playlist (Playlist.cpp), so it needs 10.2.
+ * row runs Falcon Player's own "Start Playlist At Item" on the running show. On FPP 10.2 and 10.3 that moves inside the
+ * show: nothing is cut off, the show's file is not touched, and its schedule keeps its end time (watched on a Pi 4, FPP 10.2,
+ * 2026-12-24; 10.3 has the same code, Playlist.cpp). FPP 7 to 9 lose the jump when it comes from inside an inserted playlist.
+ * FPP 10.4 and later stop the whole show and start it again at the chosen row (StopNowAllLevelsImpl, read in the source of
+ * 10.4 to 10.6, not watched). The show then counts as started by hand, so that night's LAST SONG sign, thank-you sign and
+ * closing announcement would not run. So the option is off there, ticked or not, until that is solved and seen on a player.
  *
  * Everything here is read from FPP's status, never from what voting believes: voting stands still during an internet
  * outage or while it is off, and the show does not. When anything is unclear there is no skip, and the song plays again.
@@ -27,10 +30,10 @@ function lh_skip_enabled()
     return lh_voting_enabled() && (lh_read_json('voting.json')['skipRepeats'] ?? false) === true;
 }
 
-/** FPP 10.2 or later. Pure. */
+/** FPP 10.2 and 10.3 only: see the top of this file. Pure. */
 function lh_skip_version($fpp)
 {
-    return preg_match('/^v?(\d+)\.(\d+)/', (string) ($fpp['version'] ?? ''), $v) === 1 && ($v[1] > 10 || ($v[1] == 10 && $v[2] >= 2));
+    return preg_match('/^v?(\d+)\.(\d+)/', (string) ($fpp['version'] ?? ''), $v) === 1 && $v[1] == 10 && ($v[2] == 2 || $v[2] == 3);
 }
 
 function lh_skip_new_state()

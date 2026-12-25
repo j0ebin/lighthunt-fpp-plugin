@@ -4,7 +4,7 @@
  * Works on PHP 7.4 through 8.x. Uses recorded /api/fppd/status shapes from tests/fixtures.
  */
 
-$tmp = sys_get_temp_dir() . '/lh-test-' . getmypid();
+$tmp = sys_get_temp_dir() . '/lh-test-' . uniqid(getmypid() . '-');
 @mkdir($tmp . '/logs', 0775, true);
 @mkdir($tmp . '/plugindata/lighthunt-fpp-plugin', 0775, true);
 putenv('FPP_MEDIA_DIR=' . $tmp);
@@ -59,8 +59,8 @@ $r = lh_build_report(fixture('playing-sequence-and-media'));
 same($r, array(
     'source' => 'fpp', 'state' => 'playing', 'name' => 'Carol of the Bells.fseq',
     'mediaFilename' => 'Carol of the Bells.mp3', 'remaining' => 134, 'duration' => 212,
-    'showName' => 'Christmas Show', 'relayVersion' => LH_VERSION,
-), 'sequence and media (the FPP version is not sent)');
+    'showName' => 'Christmas Show', 'relayVersion' => LH_VERSION, 'fppVersion' => '9.1',
+), 'sequence and media, with the Falcon Player version');
 
 $r = lh_build_report(fixture('playing-sequence-and-media'), array('title' => 'Carol of the Bells', 'artist' => 'Mannheim Steamroller'));
 same($r['mediaTitle'], 'Carol of the Bells', 'tag title');
@@ -93,7 +93,9 @@ $odd['seconds_remaining'] = '-3';
 $odd['seconds_played'] = 'x';
 $r = lh_build_report($odd);
 check(!isset($r['remaining']) && !isset($r['duration']), 'bad seconds are dropped');
-check(strpos(lh_encode_report(lh_build_report(fixture('playing-sequence-and-media'))), 'fppVersion') === false, 'the FPP version never reaches the now-playing payload (feedback sends it, only on Send)');
+same(lh_build_report(fixture('playing-sequence-and-media'))['fppVersion'] ?? null, fixture('playing-sequence-and-media')['version'], 'the Falcon Player version goes with the report, so Show tools can tell 7 from 8 and later');
+same(isset(lh_build_report(array('version' => '  ') + fixture('idle'))['fppVersion']) || isset(lh_build_report(array_diff_key(fixture('idle'), array('version' => 1)))['fppVersion']), false, 'no version from Falcon Player, none sent');
+same(lh_build_report(array('version' => str_repeat('9', 90)) + fixture('idle'))['fppVersion'], str_repeat('9', 40), 'and never a long one');
 
 $long = fixture('playing-sequence-and-media');
 $long['current_song'] = str_repeat('a', 500) . '.mp3';
@@ -394,7 +396,7 @@ function vote_status($seq, $media, $played, $left, $index, $random = 0)
 }
 $votingOn = array('code' => 200, 'json' => array('ok' => true, 'viewers' => 3, 'voting' => true), 'retryAfter' => null);
 pair($KEY);
-@unlink(lh_file('voting.json'));
+lh_write_json('voting.json', array('enabled' => false));
 @unlink(lh_file('status.json'));
 $posts = array();
 list($cur, $io) = harness(null, $posts, $votingOn);
@@ -590,7 +592,7 @@ lh_tick($S, 9706, $io);
 same($S['votingFlag'], 'paused', 'voting: a paused answer pauses at once');
 
 // Switching off on the player stops everything at the next tick.
-@unlink(lh_file('voting.json'));
+lh_write_json('voting.json', array('enabled' => false));
 $n = count($votes);
 $cur->status = vote_status('Carol of the Bells.fseq', 'Carol of the Bells.mp3', 1, 200, 2);
 lh_tick($S, 9800, $io);
@@ -616,7 +618,7 @@ $plFile->raw = $showPl;
 $io['playlist'] = function ($name) use ($plFile) { return $name === 'Show' ? $plFile->merged : null; };
 $io['playlistRaw'] = function ($name) use ($plFile) { return $name === 'Show' ? $plFile->raw : null; };
 $results = function () use (&$votes) {
-    return array_values(array_filter(array_map(function ($v) { return isset($v['body']['result']) ? $v['body']['roundId'] . ':' . $v['body']['result'] : null; }, $votes)));
+    return array_values(array_filter(array_map(function ($v) { return isset($v['body']['result'], $v['body']['roundId']) ? $v['body']['roundId'] . ':' . $v['body']['result'] : null; }, $votes)));
 };
 
 // Shuffle in the file only: no round, page says shuffled, no Up next sent.
@@ -735,6 +737,7 @@ function intro_claim(&$S, &$t, $seq, $media, $index, $winner, $intro, $count = 1
 function intro_fresh(&$S, &$votes, &$commands, &$t)
 {
     @unlink(lh_file('handoff.json'));
+    @unlink(lh_file('round.json')); // each of these cases is a show of its own, not a poller started again in the song before
     $S = lh_new_state();
     $votes = array();
     $commands = array();
@@ -917,7 +920,7 @@ foreach (array('player', 'light hunt') as $off) {
     intro_fresh($S, $votes, $commands, $t);
     intro_claim($S, $t, $carol[0], $carol[1], 1, 'Ghost.fseq', 'Intro - Ghost.fseq');
     if ($off === 'player') {
-        @unlink(lh_file('voting.json'));
+        lh_write_json('voting.json', array('enabled' => false));
     } else {
         $cur->reply = $ok;
     }
@@ -1107,6 +1110,8 @@ foreach (array(0 => true, 200 => true, 400 => false, 500 => false) as $code => $
 putenv('LIGHTHUNT_FPP_URL=http://127.0.0.1:1');
 
 require __DIR__ . '/recovery.php';
+require __DIR__ . '/shoutout.php';
+require __DIR__ . '/faces.php';
 
 // A refused pairing (401) ends the chain and the fast polls at once.
 intro_fresh($S, $votes, $commands, $t);
@@ -1145,7 +1150,7 @@ $vc->claim = array('code' => 200, 'json' => array('status' => 'no_votes'), 'retr
 @unlink(lh_file('voting.json'));
 unpair();
 
-require __DIR__ . '/../api.php';
+require_once __DIR__ . '/../api.php';
 
 unpair();
 @unlink(lh_file('status.json'));
@@ -1435,7 +1440,7 @@ unpair();
 
 // The heartbeat leaves room for two lost posts before Light Hunt calls the sender stale (60 s).
 same(\LightHunt\LH_HEARTBEAT_SECONDS, 20, 'heartbeat is 20 seconds');
-same(LH_VERSION, '1.1.0', 'plugin version');
+same(LH_VERSION, '1.2.0', 'plugin version');
 
 // Intervals run on the monotonic clock: a wall clock that steps back (NTP on a Pi with no RTC) changes nothing.
 pair($KEY);
@@ -1741,7 +1746,7 @@ unpair();
 
 /* ---------- Lifecycle: nothing creates the data folder, nothing restarts the poller ---------- */
 
-$bare = sys_get_temp_dir() . '/lh-bare-' . getmypid();
+$bare = sys_get_temp_dir() . '/lh-bare-' . uniqid(getmypid() . '-');
 @mkdir($bare . '/logs', 0775, true);
 putenv('FPP_MEDIA_DIR=' . $bare);
 lh_data_dir();
@@ -2043,12 +2048,205 @@ same(count($schedSent), 2, 'daily refresh resends after 24 hours');
 lighthuntfpppluginUnpair();
 check(LightHunt\lh_schedule_sync_enabled() === false, 'unpair removes schedule sync opt-in');
 
+/* ---------- Only count my show (stats only) ---------- */
+
+use const LightHunt\LH_HARDWARE_SECONDS;
+
+pair($KEY);
+@unlink(lh_file('stats.json'));
+// An owner's earlier choices, made before the update. The switch file does not exist.
+lh_write_json('voting.json', array('enabled' => true));
+lh_write_json('schedule.json', array('enabled' => true));
+lh_write_json('announcements.json', array('pair' => hash('sha256', $KEY), 'bindings' => array('thanks' => array('index' => 0, 'label' => 'Thanks')),
+    'rules' => array('enabled' => true, 'thanks' => true)));
+@unlink(lh_file('doctor-settings.json'));
+$storedChoices = function () {
+    return array_map(function ($f) { return @file_get_contents(lh_file($f)); }, array('voting.json', 'schedule.json', 'announcements.json', 'doctor-settings.json'));
+};
+$before = $storedChoices();
+function gates()
+{
+    return array(lh_voting_enabled(), LightHunt\lh_schedule_sync_enabled(), LightHunt\lh_voice_enabled(), LightHunt\lh_voice_support_enabled(), LightHunt\lh_doctor_report_enabled());
+}
+check(!LightHunt\lh_stats_only(), 'stats: off until the owner turns it on');
+same(gates(), array(true, true, true, true, true), 'stats: off leaves every earlier choice alone');
+
+// Off: the report is exactly what 1.0.0 sent with these settings, and no hardware goes out.
+$posts = array();
+list($cur, $io) = harness('playing-sequence-and-media', $posts, $votingOn);
+$plays = 0;
+$io['playlist'] = function () use (&$plays, $showPl) { $plays++; return $showPl; };
+$voteCalls = array();
+$io['vote'] = function ($path) use (&$voteCalls) {
+    $voteCalls[] = $path;
+    return array('code' => 200, 'json' => array('ok' => true, 'roundId' => 'r-stats'), 'retryAfter' => null);
+};
+$io['playlistRaw'] = function () use ($showPl) { return $showPl; };
+$io['command'] = function () { check(false, 'stats: FPP is never told to play anything'); return true; };
+$hw = array();
+$hwIo = array(
+    'gather' => function () { return array('pixels' => 100, 'outputs' => 2, 'controllers' => array(array('type' => 'DDP', 'count' => 1))); },
+    'post' => function ($path, $body, $key) use (&$hw) { $hw[] = array($path, $body, $key); return array('code' => 200, 'json' => array('ok' => true), 'retryAfter' => null); },
+);
+$S = lh_new_state();
+$H = LightHunt\lh_hardware_new_state();
+lh_tick($S, 50000, $io);
+LightHunt\lh_hardware_tick($H, $S, 50000, $hwIo);
+same(array_keys($posts[0]['body']), array('source', 'state', 'name', 'mediaFilename', 'mediaTitle', 'mediaArtist', 'remaining', 'duration', 'showName', 'relayVersion', 'fppVersion', 'audienceVersion', 'supportVersion'),
+    'stats off: the report has the same fields as before, no statsOnly');
+same($posts[0]['body']['supportVersion'], 1, 'stats off: tip notices as before');
+check(in_array('/api/relay/vote/round', $voteCalls, true), 'stats off: voting runs as before');
+same(count($hw), 0, 'stats off: no hardware counts');
+
+// On: sent at once, marked, with no up next, no voting, no tips, then the counts once a day.
+check(lighthuntfpppluginStatsOnlySet(array('enabled' => true))['ok'] === true, 'stats: switched on');
+check(lighthuntfpppluginStatsOnlySet(array('enabled' => 'yes'))['ok'] === false, 'stats: only true or false');
+same(gates(), array(false, false, false, false, false), 'stats: voting, schedule, announcements, tips and doctor summary are off');
+same($storedChoices(), $before, 'stats: the earlier choices stay on the card');
+// What came to the plugin later is off too: song names, phone audio and its tab. Light Hunt had said yes to it.
+foreach (array('audio-site.json', 'audio-open.json') as $f) { lh_write_json($f, array('at' => 1)); }
+$later = function () { return array(LightHunt\lh_voting_list(), LightHunt\lh_audio_wants('clock'), LightHunt\lh_audio_wants('songs'), LightHunt\lh_audio_tab()); };
+same($later(), array(false, false, false, false), 'stats: no song names, no phone audio');
+lighthuntfpppluginStatsOnlySet(array('enabled' => false));
+same($later(), array(true, true, true, true), 'stats: and all of it is back when switched off');
+lighthuntfpppluginStatsOnlySet(array('enabled' => true));
+foreach (array('audio-site.json', 'audio-open.json') as $f) { @unlink(lh_file($f)); }
+$voteCalls = array();
+$plays = 0;
+// A winner's intro is waiting behind the song on screen: it must not be queued now.
+$S['vote']['chain'] = array('roundId' => 'r-x', 'song' => 'Feliz Navidad.fseq', 'intro' => 'Carol of the Bells.fseq', 'at' => 50000, 'playing' => true);
+lh_tick($S, 50002, $io);
+check($S['vote']['chain'] === null && $S['vote']['queued'] === null, 'stats: a waiting intro is dropped');
+same(count($posts), 2, 'stats: switching on reports at once');
+// This Light Hunt doesn't know the switch, so it would show whatever it is sent.
+same(array_diff_key(end($posts)['body'], array('relayVersion' => 1)), array('source' => 'fpp', 'state' => 'off', 'statsOnly' => true), 'stats: no song until Light Hunt answers that it knows the switch');
+lh_tick($S, 50002 + 3599, $io);
+same(count($posts), 2, 'stats: and nothing more for an hour, or the page would read as off');
+same(lh_read_json('status.json')['reason'], 'stats_unknown', 'stats: the page says why');
+$knows = $votingOn;
+$knows['json']['statsOnly'] = true;
+$cur->reply = $knows;
+lh_tick($S, 53602, $io);
+same(end($posts)['body']['state'], 'off', 'stats: the answer comes first');
+lh_tick($S, 53607, $io);
+$body = end($posts)['body'];
+same(array($body['state'], $body['mediaTitle']), array('playing', 'Tagged'), 'stats: then the song, on the next poll');
+same(lh_read_json('status.json')['reason'], null, 'stats: and the page has nothing to explain');
+$cur->reply = $knows;
+$cur->reply['json']['counted'] = false;
+lh_tick($S, 53630, $io);
+same(array(end($posts)['body']['state'], lh_read_json('status.json')['reason']), array('playing', 'stats_not_counted'), 'stats: a show Light Hunt is not counting is told so');
+$cur->reply = $knows;
+lh_tick($S, 53655, $io);
+same(lh_read_json('status.json')['reason'], null, 'stats: and no longer once it is');
+same($body['statsOnly'], true, 'stats: the report says statsOnly');
+check(!isset($body['upNext']) && !isset($body['audienceVersion']), 'stats: no up next, no ballot question');
+same($body['supportVersion'], 0, 'stats: no tip notices');
+same($voteCalls, array(), 'stats: no voting call, even with a round open a moment ago and Light Hunt saying voting is on');
+same($plays, 0, 'stats: the playlist is not read');
+same(lh_read_json('status.json')['voting'], 'off', 'stats: page says voting off');
+// Rolled back while running: one report is answered by the old site, and then no song goes.
+$cur->reply = $votingOn;
+$sent = count($posts);
+lh_tick($S, 53700, $io);
+lh_tick($S, 53800, $io);
+same(count($posts), $sent + 1, 'stats: a site that stops knowing gets no more songs');
+$cur->reply = $knows;
+lh_tick($S, 57300, $io);
+lh_tick($S, 57305, $io);
+same(end($posts)['body']['state'], 'playing', 'stats: and gets them again once it knows');
+
+// A title that comes late would be a second name for the same song. It waits for the next start.
+$slow = lh_new_state();
+$cur->tags = null;
+lh_tick($slow, 60000, $io);
+lh_tick($slow, 60005, $io);
+same(end($posts)['body']['mediaTitle'] ?? null, null, 'stats: no title while Falcon Player is slow');
+$cur->tags = array('title' => 'Tagged', 'artist' => 'Artist');
+lh_tick($slow, 60200, $io);
+same(end($posts)['body']['mediaTitle'] ?? null, null, 'stats: the song keeps the name it started with');
+$cur->reply = $votingOn;
+LightHunt\lh_hardware_tick($H, $S, 50002, $hwIo);
+LightHunt\lh_hardware_tick($H, $S, 50002 + LH_HARDWARE_SECONDS - 1, $hwIo);
+same(count($hw), 1, 'stats: hardware once, not again inside a day');
+same(array($hw[0][0], array_keys($hw[0][1]), $hw[0][2]), array('/api/relay/hardware', array('pixels', 'outputs', 'controllers'), $KEY), 'stats: path, body and key of the counts');
+LightHunt\lh_hardware_tick($H, $S, 50002 + LH_HARDWARE_SECONDS, $hwIo);
+same(count($hw), 2, 'stats: and again a day later');
+$H2 = LightHunt\lh_hardware_new_state();
+LightHunt\lh_hardware_tick($H2, array('lastOk' => true, 'notice' => 'remote', 'key' => $KEY, 'rejected' => null), 1, $hwIo);
+LightHunt\lh_hardware_tick($H2, array('lastOk' => false, 'notice' => null, 'key' => $KEY, 'rejected' => null), 1, $hwIo);
+LightHunt\lh_hardware_tick($H2, array('lastOk' => true, 'notice' => null, 'key' => $KEY, 'rejected' => $KEY), 1, $hwIo);
+LightHunt\lh_hardware_tick($H2, $S, 1, array('gather' => function () { return null; }, 'post' => $hwIo['post']));
+same(count($hw), 2, 'stats: nothing from a remote, while offline, when refused, or when the files cannot be read');
+same(lighthuntfpppluginStatus()['statsOnly'], true, 'stats: the page is told');
+same(lh_voice_play_refused(), 'Announcements are paused while this player only counts your show.', 'stats: manual announcements refused');
+check(isset(LightHunt\lh_sign_change(array('action' => 'enable', 'station' => '99.7', 'layout' => 'text', 'model' => '', 'width' => 128, 'height' => 32))['error']), 'stats: the sign cannot be enabled');
+
+// Off again: the earlier choices are back and the report is the old one.
+lighthuntfpppluginStatsOnlySet(array('enabled' => false));
+same(gates(), array(true, true, true, true, true), 'stats off again: every earlier choice is back');
+lh_tick($S, 60300, $io);
+check(!isset(end($posts)['body']['statsOnly']), 'stats off again: no statsOnly');
+check(in_array('/api/relay/vote/round', $voteCalls, true), 'stats off again: voting opens a round');
+// A player that waits for its owner's first choice (updated from before 1.2.0) keeps waiting while the show is only counted.
+lh_write_json('voting.json', array('v' => 2, 'legacy' => true));
+$cur->reply = $knows;
+$cur->reply['json']['voting'] = false;
+lighthuntfpppluginStatsOnlySet(array('enabled' => true));
+lh_tick($S, 60400, $io);
+lh_tick($S, 60405, $io);
+same(lh_read_json('voting.json')['legacy'] ?? null, true, 'stats: an answer about voting does not end the wait');
+$cur->reply = $votingOn;
+lighthuntfpppluginStatsOnlySet(array('enabled' => true));
+lighthuntfpppluginUnpair();
+check(LightHunt\lh_stats_only(), 'stats: unpair keeps it, so a new pairing shows nothing either');
+@unlink(lh_file('stats.json'));
+
+// The counts themselves: totals and fixed types only, never an address or a name.
+function lh_voice_play_refused()
+{
+    $r = LightHunt\lh_aa_change(array('action' => 'thanks'), true, function () { return array('code' => 0); });
+    return isset($r['error']) ? $r['error'] : null;
+}
+$hdir = $tmp . '/hardware-config';
+@mkdir($hdir, 0777, true);
+same(LightHunt\lh_stats_hardware($hdir), null, 'hardware: no output files sends nothing');
+copy(__DIR__ . '/fixtures/doctor/co-universes.json', $hdir . '/co-universes.json');
+file_put_contents($hdir . '/co-pixelStrings.json', json_encode(array('channelOutputs' => array(array('type' => 'RPIWS281X', 'subType' => 'Secret cape', 'enabled' => 1, 'outputs' => array(
+    array('portNumber' => 0, 'virtualStrings' => array(array('description' => 'Mega tree', 'pixelCount' => 100), array('pixelCount' => 50))),
+    array('portNumber' => 1, 'virtualStrings' => array(array('pixelCount' => 0)), 'virtualStringsB' => array(array('pixelCount' => 25))),
+    array('portNumber' => 2, 'virtualStrings' => array(array('pixelCount' => 0))),
+))))));
+file_put_contents($hdir . '/co-other.json', json_encode(array('channelOutputs' => array(
+    array('type' => 'LEDPanelMatrix', 'enabled' => 1, 'channelCount' => 6144),
+    array('type' => 'DMX-Pro', 'enabled' => 1, 'device' => 'ttyUSB0'),
+    array('type' => 'VirtualMatrix', 'enabled' => 1, 'channelCount' => 999999),
+    array('type' => 'GenericSerial', 'enabled' => 0),
+))));
+$h = LightHunt\lh_stats_hardware($hdir);
+// Active universe rows: 512 + 2x256 + 512 + 3x1024 (DDP ignores universeCount: 1024) + 512 multicast.
+same($h['pixels'], intdiv(512 + 512 + 512 + 1024 + 512, 3) + 175 + 2048, 'hardware: pixels from strings, network and panel channels');
+same($h['outputs'], 5 + 2 + 1 + 1, 'hardware: universe rows, pixel ports in use, panel and serial');
+same($h['controllers'], array(
+    array('type' => 'DDP', 'count' => 1), array('type' => 'E1.31', 'count' => 3), array('type' => 'LED panels', 'count' => 1),
+    array('type' => 'Pixel strings', 'count' => 1), array('type' => 'Serial', 'count' => 1),
+), 'hardware: one controller per address and protocol, multicast as one');
+check(preg_match('/192\.168|239\.|Garage|Mega|yard|Secret|ttyUSB/i', json_encode($h)) === 0, 'hardware: no address, description or device name');
+file_put_contents($hdir . '/channeloutputs.json', '{not json');
+same(LightHunt\lh_stats_hardware($hdir), null, 'hardware: one unreadable file sends nothing, not a smaller total');
+
 /* ---------- Log never holds a key ---------- */
 
 $log = @file_get_contents(lh_log_file());
 check($log !== false && strpos($log, 'lhr_') === false, 'the log never contains a key');
 check($log !== false && strpos($log, 'no longer accepts') !== false, 'the 401 is logged once');
 same(substr_count((string) $log, 'no longer accepts'), 1, '401 logged once only');
+
+// Every temporary file beside the status file is deleted at uninstall, whichever feature brought it.
+preg_match("/function lh_file\\(.*?array\\((.*?)\\)/s", (string) file_get_contents(__DIR__ . '/../lib/lighthunt.php'), $beside);
+preg_match_all("/'([a-z-]+\\.json)'/", $beside[1], $beside);
+same(count($beside[1]) >= 6, true, 'uninstall: the list of temporary files was found');
+foreach ($beside[1] as $name) same(substr_count((string) file_get_contents(__DIR__ . '/../scripts/fpp_uninstall.sh'), "-status.json.$name\""), 1, "uninstall deletes $name");
 
 echo $failures === 0 ? "OK: $checks checks passed\n" : "$failures of $checks checks failed\n";
 exit($failures === 0 ? 0 : 1);

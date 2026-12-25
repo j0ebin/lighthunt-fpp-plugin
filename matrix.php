@@ -42,7 +42,7 @@
     <div class="lh-screen"><canvas id="lh-m-pixels" width="128" height="32" role="img" aria-label="Sign preview"></canvas></div>
     <p id="lh-m-caption" class="small"></p>
     <label for="lh-m-scene">Preview a scene</label>
-    <select id="lh-m-scene"><option value="station">Tune to station</option><option value="live">Current show</option><option value="before">Before show</option><option value="display">Display name</option><option value="now">Now playing</option><option value="next">Up next</option><option value="vote">Voting open</option><option value="request">Requests open</option><option value="intermission">Intermission</option><option value="intro">Intro</option><option value="winner">Winning song</option><option value="last">Last song</option><option value="after">After show</option></select>
+    <select id="lh-m-scene"><option value="station">Tune to station</option><option value="live">Current show</option><option value="before">Before show</option><option value="display">Display name</option><option value="now">Now playing</option><option value="next">Up next</option><option value="vote">Voting open</option><option value="request">Requests open</option><option value="intermission">Intermission</option><option value="intro">Intro</option><option value="winner">Winning song</option><option value="shoutout" hidden disabled>Shout-out name</option><option value="last">Last song</option><option value="after">After show</option></select>
     <p class="small">This preview stays in your browser. Only a test or an enabled sign lights the panel.</p>
     <p id="lh-m-fit" role="status"></p>
   </section>
@@ -62,6 +62,7 @@
     <?php foreach (array('display'=>'Display name','now'=>'Now playing','next'=>'Up next','vote'=>'Vote','request'=>'Requests','intermission'=>'Intermission','winner'=>'Winning song') as $lhKind=>$lhMessage) { ?>
       <label><input type="checkbox" value="<?= $lhKind ?>" checked> <?= $lhMessage ?></label>
     <?php } ?>
+      <label id="lh-m-shout" hidden><input type="checkbox" value="shoutout"> Shout-out name</label>
     </div></fieldset>
 
     <button class="btn btn-outline-secondary" id="lh-m-refresh" type="button">Refresh models</button>

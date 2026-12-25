@@ -188,6 +188,11 @@
   var lastScene = '';
   function status(s) {
     syncEditLink(s && s.paired && s.display ? s.display.id : null);
+    // Only a show that has shout-outs sees the choice to put a name on the sign.
+    var shout = !!(s && s.shoutouts), option = el('scene').querySelector('[value=shoutout]');
+    el('shout').hidden = !shout;
+    if (!shout) { el('shout').querySelector('input').checked = false; }
+    if (option) { option.hidden = option.disabled = !shout; }
     update(s.sign);
     if (root.classList.contains('d-none') || el('scene').value !== 'live') return;
     var scene = JSON.stringify([s.song, s.upNext, s.voting, s.state, s.result, s.display, s.lastReportAt]);

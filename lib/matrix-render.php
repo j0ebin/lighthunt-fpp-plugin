@@ -87,6 +87,7 @@ function lh_matrix_lines($config, $scene, $width, $height, $withQr)
         'next'=>array('UP NEXT', 'NEXT'),
         'intro'=>array('COMING UP', 'NEXT'),
         'winner'=>array('YOU PICKED', 'PICKED'),
+        'shoutout'=>array('SHOUT-OUT', 'HELLO'),
         'vote'=>array($withQr ? 'SCAN TO VOTE' : 'VOTE NOW', 'VOTE'),
         'request'=>array('REQUEST A SONG', 'REQUEST'),
         'intermission'=>array('INTERMISSION', 'BREAK'),
@@ -106,9 +107,11 @@ function lh_matrix_lines($config, $scene, $width, $height, $withQr)
         $name = lh_matrix_fit_title(lh_matrix_label($config['displayName'] ?? ''), $width);
         return $name === '' ? array($fm) : array($name, $fm);
     }
-    if (in_array($kind, array('now', 'next', 'intro', 'winner'), true)) {
-        $title = lh_matrix_fit_title(lh_matrix_label($scene['title'] ?? ''), $width);
+    if (in_array($kind, array('now', 'next', 'intro', 'winner', 'shoutout'), true)) {
+        $title = lh_matrix_fit_title($full = lh_matrix_label($scene['title'] ?? ''), $width);
         if ($title === '' || $label === '') return array($fm);
+        // Never part of a name: the check passed the whole name, and what is left of it can be a rude word.
+        if ($kind === 'shoutout' && $title !== $full) return array($label, $fm);
         return $height >= 23 ? array($label, $title, $fm) : array($label, $title);
     }
     return $label === '' ? array($fm) : array($label, $fm);

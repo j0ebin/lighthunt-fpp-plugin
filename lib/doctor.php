@@ -632,11 +632,11 @@ function lh_doctor_gather($now)
 
 /* ---------- Settings, saved results, the pre-show report ---------- */
 
-/** The owner's switch for the pre-show report. On unless the owner turned it off. */
+/** The owner's switch for the pre-show report. On unless the owner turned it off, and off in stats-only mode (it names files and controllers). */
 function lh_doctor_report_enabled()
 {
     $s = lh_read_json('doctor-settings.json');
-    return !(is_array($s) && isset($s['report']) && $s['report'] === false);
+    return !lh_stats_only() && !(is_array($s) && isset($s['report']) && $s['report'] === false);
 }
 
 /**

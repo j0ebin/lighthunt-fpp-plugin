@@ -4,7 +4,7 @@ namespace LightHunt;
 require_once __DIR__ . '/matrix-output.php';
 require_once __DIR__ . '/matrix-render.php';
 
-const LH_SIGN_MESSAGES = array('display', 'now', 'next', 'vote', 'request', 'intermission', 'winner');
+const LH_SIGN_MESSAGES = array('display', 'now', 'next', 'vote', 'request', 'intermission', 'winner', 'shoutout');
 
 function lh_sign_clock()
 {
@@ -25,6 +25,7 @@ function lh_sign_settings($in, $pair)
     if (isset($timing['error'])) return $timing;
     $messages = array();
     foreach (LH_SIGN_MESSAGES as $name) {
+        if ($name === 'shoutout' && !is_file(lh_file(LH_SHOUT_PICKS))) continue; // the page hides it for a show without them
         if (is_array($in['messages'] ?? null) && in_array($name, $in['messages'], true)) $messages[] = $name;
     }
     return $timing + array(
@@ -61,6 +62,10 @@ function lh_sign_scene($cfg, $s, $now, $wall = null)
     $song = array_key_exists('signTitle', $s) ? $s['signTitle'] : ($s['song'] ?? null);
     $next = array_key_exists('signNext', $s) ? $s['signNext'] : ($s['upNext'] ?? null);
     $vote = lh_voting_status($s, true, $now);
+    if (isset($on['shoutout']) && ($s['state'] ?? '') === 'playing' && !empty($s['shoutName'])
+        && $now >= ($s['shoutFrom'] ?? PHP_INT_MAX) && $now < ($s['shoutTo'] ?? 0)) {
+        return array('kind'=>'shoutout', 'title'=>$s['shoutName']);
+    }
     if ($window === 'intermission') return isset($on['intermission']) ? array('kind'=>'intermission') : $station;
     if (($s['state'] ?? '') === 'playing') {
         $winnerLeft = (int) ($s['winnerUntil'] ?? 0) - $now;
@@ -108,6 +113,9 @@ function lh_sign_state()
     $live = lh_read_json('matrix-live.json');
     $mode = $cfg['mode'] ?? '';
     $owned = is_file(lh_file('matrix-lease.json'));
+    if (($mode || $owned) && lh_stats_only()) {
+        return array('active'=>$owned, 'message'=>'Paused while this player only counts your show.', 'mode'=>'');
+    }
     $line = 'Off';
     if (!empty($cfg['error'])) $line = $cfg['error'];
     elseif (!$mode && $owned) $line = 'Release pending. Check the model in FPP.';
@@ -120,19 +128,6 @@ function lh_sign_state()
         if (!lh_daemon_running()) $line = 'The poller stopped. Check the model in FPP.';
     }
     return array('active'=>(bool) ($mode || $owned), 'message'=>$line, 'mode'=>$mode);
-}
-
-// A web request and a renderer tick cannot change the same assignment at once.
-function lh_sign_locked($fn)
-{
-    $lock = @fopen(lh_file('matrix.lock'), 'c');
-    if (!$lock) return array('error'=>lh_cant_save_message());
-    try {
-        if (!flock($lock, LOCK_EX)) return array('error'=>'The sign settings are busy.');
-        return $fn();
-    } finally {
-        fclose($lock);
-    }
 }
 
 function lh_sign_off($cfg, $error = null, $http = null)
@@ -158,6 +153,7 @@ function lh_sign_change($in, $http = null)
         if (!in_array($kind, array_merge(LH_SIGN_MESSAGES, array('before','last','after','intro')), true)) $kind = 'station';
         $scene = array('kind'=>$kind, 'title'=>$kind === 'now' ? 'Carol of the Bells' : 'Jingle Bells');
         if ($kind === 'before') $scene['title'] = '6:30 PM';
+        if ($kind === 'shoutout') $scene['title'] = 'Emma';
         if (($in['scene'] ?? '') === 'live') $scene = lh_sign_scene($cfg, lh_read_json('status.json'), lh_sign_clock());
         $frame = lh_sign_frame($cfg, $scene);
         $frame['rgb'] = base64_encode($frame['rgb']);
@@ -182,6 +178,7 @@ function lh_sign_change($in, $http = null)
         return array('ok'=>true);
     }
     if (!in_array($action, array('enable','test'), true)) return array('error'=>'Choose a sign action.');
+    if (lh_stats_only()) return array('error'=>'The sign is paused while this player only counts your show.');
     if (empty($pair['displayId']) || empty($pair['uuid']) || !lh_daemon_running() || is_file(lh_file('stopped'))) {
         return array('error'=>'Pair this player and wait for its first report.');
     }
@@ -216,7 +213,7 @@ function lh_sign_change($in, $http = null)
 function lh_sign_step($now, $http = null)
 {
     $cfg = lh_read_json('matrix.json');
-    if (empty($cfg['mode'])) {
+    if (empty($cfg['mode']) || lh_stats_only()) { // the saved mode stays for when stats-only is switched off
         if (is_file(lh_file('matrix-lease.json'))) lh_matrix_release($http);
         return false;
     }

@@ -13,6 +13,10 @@ $form = array('station'=>'99.7', 'model'=>'LH Test', 'layout'=>'split', 'width'=
 $doc = array('state'=>'playing','result'=>'ok','signUntil'=>$now+30,'signDisplay'=>29696,
     'song'=>'Alpha','upNext'=>'Delta','voting'=>'vote','votingUntil'=>$now+10);
 $cfg = lh_sign_settings($form, $pair);
+checkOutput(!in_array('shoutout', $cfg['messages'], true), 'no shout-out name for a show without shout-outs');
+lh_write_json(LightHunt\LH_SHOUT_PICKS, array('picks'=>array()));
+$cfg = lh_sign_settings($form, $pair);
+checkOutput(in_array('shoutout', $cfg['messages'], true), 'a shout-out name for a show that has them');
 checkOutput(isset(lighthuntfpppluginMatrixSetting()['error']), 'a form cannot change the sign');
 foreach (array('0', '87.4', '108.5', '99.99', '100 MHz', array()) as $bad) {
     checkOutput(isset(lh_sign_settings(array('station'=>$bad) + $form, $pair)['error']), 'invalid station');
@@ -77,6 +81,13 @@ $before = count($writes);
 checkOutput(lh_sign_step($now+1, $http) && count($writes)===$before, 'no repeat');
 checkOutput(strpos(lh_doctor_sign($cfg, lh_matrix_models($http), $doc, $now), 'fits') !== false && count($writes)===$before, 'local doctor is read only');
 checkOutput(lh_sign_step($now+30, $http) && $pixels === $frame['rgb'], 'expired report');
+// Stats only releases the panel and keeps the saved mode for later.
+lh_write_json('stats.json', array('enabled'=>true));
+checkOutput(!lh_sign_step($now+31, $http) && !$model['isActive'] && !lh_sign_state()['active']
+    && lh_read_json('matrix.json')['mode'] === 'enable', 'stats only releases the sign');
+checkOutput(isset(lh_sign_change(array('action'=>'enable')+$form, $http)['error']), 'stats only refuses to enable');
+lh_write_json('stats.json', array('enabled'=>false));
+checkOutput(lh_sign_step($now+31, $http) && $model['isActive'], 'the sign comes back');
 lh_write_json('status.json', array('result'=>'remote')+$doc);
 checkOutput(!lh_sign_step($now+31, $http) && !$model['isActive'] && $pixels === $black, 'remote releases');
 lighthuntfpppluginUnpair();

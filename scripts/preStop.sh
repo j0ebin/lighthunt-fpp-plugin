@@ -24,10 +24,22 @@ if [ -n "$PID" ] && ps -p "$PID" -o args= 2>/dev/null | grep -q "lighthunt-daemo
     kill "$PID" 2>/dev/null || true
 fi
 pkill -f "$PATTERN" 2>/dev/null || true
+# Phone audio's two processes too: one could otherwise finish a report, or sit in a wait, after the plugin is gone.
+AUDIO="$(printf '%s' "$PLUGIN_DIR/audio-run.php" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+pkill -f "$AUDIO" 2>/dev/null || true
+# Visitor lights: this one sees the stopped marker within a second and gives the owner's look back, so it gets 3 seconds
+# before it is stopped. WLED's own timer ends a color anyway.
+LIGHTS="$(printf '%s' "$PLUGIN_DIR/lights-run.php" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    pgrep -f "$LIGHTS" >/dev/null 2>&1 || break
+    sleep 0.25
+done
+pkill -KILL -f "$LIGHTS" 2>/dev/null || true
 # Give it a moment, then make sure.
 for _ in 1 2 3 4 5 6 7 8; do
     pgrep -f "$PATTERN" >/dev/null 2>&1 || exit 0
     sleep 0.25
 done
 pkill -KILL -f "$PATTERN" 2>/dev/null || true
+pkill -KILL -f "$AUDIO" 2>/dev/null || true
 exit 0

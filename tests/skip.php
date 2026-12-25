@@ -2,7 +2,7 @@
 // "Don't repeat a pick", run through the real poller step against a small stand-in for Falcon Player's playlist.
 namespace LightHunt;
 
-$media = sys_get_temp_dir() . '/lh-skip-' . getmypid();
+$media = sys_get_temp_dir() . '/lh-skip-' . uniqid(getmypid() . '-');
 foreach (array('plugindata/lighthunt-fpp-plugin', 'playlists', 'logs') as $d) mkdir("$media/$d", 0775, true);
 putenv('FPP_MEDIA_DIR=' . $media);
 putenv('LIGHTHUNT_SHM_DIR=' . $media . '/none');
@@ -106,6 +106,7 @@ function play($p, $seconds, $picks = array(), $options = array('skipRepeats' => 
     // A slow answer: the show goes on meanwhile. $GLOBALS['slow'] says how many seconds a call takes.
     $slow = function ($what) use ($p, &$t, $each) { for ($i = isset($GLOBALS['slow']) ? $GLOBALS['slow']($what, $p) : 0; $i > 0; $i--) { if ($each) $each($p, $t); $p->second(); $t++; } };
     $io = array(
+        'rand' => function () { return 0.5; }, // the wait before a retry, the same in every run
         'status' => array($p, 'status'), 'tags' => function () { return array('title' => '', 'artist' => ''); },
         'playlist' => array($p, 'doc'), 'playlistRaw' => array($p, 'doc'), 'command' => array($p, 'insert'),
         'post' => function ($key, $json) use (&$next, $up, $slow) { $slow('post'); if (!$up()) return array('code' => 0, 'json' => null); $next[] = array_column(json_decode($json, true)['upNext'] ?? array(), 'name'); return array('code' => 200, 'json' => array('ok' => true, 'voting' => true)); },
@@ -137,8 +138,9 @@ require_once __DIR__ . '/../api.php';
 same(\lighthuntfpppluginVotingSet(array('skipRepeats' => true))['ok'], false, 'an unpaired player saves nothing');
 lh_write_json('config.json', array('key' => 'lhr_' . str_repeat('k', 43), 'displayId' => 1));
 same(lh_skip_enabled(), false, 'off at first');
+\lighthuntfpppluginVotingSet(array('enabled' => false));
 \lighthuntfpppluginVotingSet(array('skipRepeats' => true));
-same(array(lh_voting_enabled(), lh_skip_enabled()), array(false, false), 'the tick alone does not turn voting on, and does nothing without it');
+same(array(lh_voting_enabled(), lh_skip_enabled()), array(false, false), 'the tick alone does not undo a no on this player, and does nothing while it stands');
 \lighthuntfpppluginVotingSet(array('enabled' => true));
 same(array(lh_voting_enabled(), lh_skip_enabled()), array(true, true), 'with voting on, it counts');
 \lighthuntfpppluginVotingSet(array('enabled' => false));
@@ -152,6 +154,12 @@ $five = array('A', 'B', 'C', 'D', 'E');
 
 same(play(new Player($five), 480, array('A' => 'C'), array()), 'A C* B C D E A B', 'off until the owner ticks it: the pick plays again two songs later, as today');
 same(play(new Player($five), 480, array('A' => 'C')), 'A C* B D E A B C', 'on: its own row is skipped once, and it is back in the next loop');
+foreach (array('10.4', '10.6') as $newer) {
+    $p = new Player($five);
+    $p->version = $newer;
+    same(play($p, 480, array('A' => 'C')), 'A C* B C D E A B', "ticked on Falcon Player $newer: treated as off, the pick plays again and the show is never restarted");
+    same(lh_read_json('status.json')['canSkip'] ?? null, false, "and the page is told the option can't be used on $newer");
+}
 play(new Player($five), 300, array('A' => 'C'));
 same(in_array(array('C.fseq', 'D.fseq', 'E.fseq'), $next, true), false, 'visitors are not told it comes up next');
 same(in_array(array('D.fseq', 'E.fseq', 'A.fseq'), $next, true), true, 'they see the songs that do');
@@ -241,6 +249,10 @@ $p = new Player($five);
 $p->file = Player::rows(array('A', 'D', 'C', 'B', 'E'));
 same(play($p, 720, array('A' => 'C'), array('skipRepeats' => true), null, null, true), 'A C* B C D E A D C B E A', 'changed before the poller started: nothing is skipped by the wrong list');
 same(play(new Player(array('A', 'B', array('type' => 'both', 'sequenceName' => 'X.fseq', 'enabled' => 0), 'C', 'D')), 420, array('A' => 'C')), 'A C* B X C D A', 'a list with a row switched off is left alone');
+// FPP 10.4 and later restart the whole show at a jump, so the option is for 10.2 and 10.3 only.
+foreach (array('9.5' => false, '10.1' => false, '10.2' => true, 'v10.2-3-gabc' => true, '10.3' => true, '10.3.1' => true, '10.4' => false, '10.5' => false, '10.5.1' => false, '10.6' => false, '10.20' => false, '11.0' => false, '' => false) as $version => $can) {
+    same(lh_skip_version(array('version' => (string) $version)), $can, "the option on Falcon Player '$version'");
+}
 same(lh_skip_able(array('version' => '10.2'), array('mainPlaylist' => array(song('A'), array('type' => 'playlist', 'name' => 'More')))), false, 'and one with another list inside it');
 same(lh_skip_able(array('version' => '10.2'), array('mainPlaylist' => array(song('A'), array('playOnce' => 1) + song('B')))), false, 'and one with a row that plays only once');
 same(lh_skip_plan(array('leadIn' => array(song('L'), song('M')), 'mainPlaylist' => array(song('A'), song('B'))), 2, true, array('A.fseq' => 1, 'B.fseq' => 1), array()), null, 'from the lead-in, with every song of the show heard: there is nothing to go to');

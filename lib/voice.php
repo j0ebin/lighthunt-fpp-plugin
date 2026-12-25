@@ -47,12 +47,12 @@ function lh_voice_config($pair)
 
 function lh_voice_enabled()
 {
-    return (bool) lh_voice_config(lh_aa_pair());
+    return !lh_stats_only() && lh_voice_config(lh_aa_pair());
 }
 
 function lh_voice_support_enabled()
 {
-    return !empty(lh_voice_config(lh_aa_pair())['thanks']);
+    return !lh_stats_only() && !empty(lh_voice_config(lh_aa_pair())['thanks']);
 }
 
 // Strip everything except the event identity and its local expiration.
@@ -151,7 +151,7 @@ function lh_voice_fresh($status, $pair, $mono, $action)
     $left = (int) ($status['signUntil'] ?? 0) - $mono;
     if (($status['result'] ?? '') !== 'ok' || $left < 1 || $left > 30
         || empty($pair['displayId']) || ($status['signDisplay'] ?? null) !== $pair['displayId']) return false;
-    if (!empty($status['intermission']) || !empty($status['intro'])
+    if (!empty($status['intermission']) || !empty($status['intro']) || !empty($status['shoutout'])
         || in_array($status['voting'] ?? '', array('queued','intro','intermission','paused','quiet','closing'), true)) return false;
     if ($action === 'closing') return ($status['state'] ?? '') === 'off';
     return ($status['state'] ?? '') === 'playing';

@@ -47,7 +47,7 @@ function lh_voting_display($S, $mode, $report, $mono)
     }
     if ($v['claimed']) return 'closed';
     if ($v['roundId'] === null) {
-        return isset($report['duration']) && $report['duration'] < LH_VOTE_MIN_SONG ? 'short' : 'waiting';
+        return isset($report['duration']) && $report['duration'] + 1 < LH_VOTE_MIN_SONG ? 'short' : 'waiting';
     }
     if (!isset($report['remaining'])) return 'waiting';
     if ($report['remaining'] <= LH_VOTE_CLAIM_LEFT) return 'closing';

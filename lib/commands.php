@@ -26,6 +26,8 @@ function lh_command_forget()
         @unlink($file);
     }
     @unlink(lh_skip_file()); // unpaired, or removed: nothing of ours stays among the owner's playlists
+    @unlink(lh_file('songs-sound'));
+    @unlink(lh_file('songs.json')); // the last display's songs: a button must not offer them, and a new pairing may send its first list in daylight
 }
 
 /** What the plugin page shows about the last command. */

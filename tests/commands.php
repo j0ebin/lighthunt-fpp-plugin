@@ -2,7 +2,7 @@
 // Falcon Player commands: the real scripts leave notes, the poller sends them.
 namespace LightHunt;
 
-$media = sys_get_temp_dir() . '/lh-commands-' . getmypid();
+$media = sys_get_temp_dir() . '/lh-commands-' . uniqid(getmypid() . '-');
 mkdir($media . '/plugindata/lighthunt-fpp-plugin', 0775, true);
 mkdir($media . '/sequences', 0775, true);
 mkdir($media . '/logs', 0775, true);
@@ -42,10 +42,18 @@ $mono = 1000;
 $tick = function ($online = true) use (&$S, &$sent, $io, &$mono) { $sent = array(); lh_command_tick($S, 'key', $io, $mono += 5, $online); return array_column($sent, 1); };
 $said = function () { return lh_read_json('command.json')['message'] ?? null; };
 
+lh_write_json('config.json', array('key' => 'lhr_' . str_repeat('k', 43), 'displayId' => 1)); // the switch counts only on a paired player
 // Off on this player: nothing is sent, and the page says why.
+lh_write_json('voting.json', array('enabled' => false));
 same(run('voting.sh', 'Voting on'), 0, 'the script ends well');
 same(array($tick(), $said(), lh_command_notes()), array(array(), 'Song voting is off on this player, so nothing changed.', array()), 'nothing goes out while the owner has voting off here');
 lh_write_json('voting.json', array('enabled' => true));
+
+// Only count my show: the same, whatever the voting switch says.
+lh_write_json('stats.json', array('enabled' => true));
+run('voting.sh', 'Voting on');
+same(array($tick(), $said(), lh_command_notes()), array(array(), 'Song voting is off on this player, so nothing changed.', array()), 'nothing goes out while the player only counts the show');
+@unlink(lh_file('stats.json'));
 
 // Each choice, in the order they were asked for, one a poll.
 foreach (array_keys(LH_COMMANDS) as $choice) {

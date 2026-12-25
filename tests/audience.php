@@ -81,7 +81,7 @@ use function LightHunt\{lh_voting_status, lh_tick, lh_read_json, lh_new_state, l
         $tick(500);
         same($tick(505)['voting'], 'waiting', 'audience: ignore missing, expired or unrelated proof');
     }
-    @unlink(lh_file('voting.json'));
+    lh_write_json('voting.json', array('enabled' => false));
     $s = lh_new_state();
     same($tick(600)['upNext'], 'Expected', 'audience: show the regular order when voting is off');
     check(!isset(end($reports)['body']['audienceVersion']), 'audience: no extra requests when disabled');

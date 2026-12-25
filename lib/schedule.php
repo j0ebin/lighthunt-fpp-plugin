@@ -23,7 +23,7 @@ const LH_SCHEDULE_MAX_NAME = 64;
 function lh_schedule_sync_enabled()
 {
     $s = lh_read_json('schedule.json');
-    return is_array($s) && isset($s['enabled']) && $s['enabled'] === true;
+    return !lh_stats_only() && is_array($s) && isset($s['enabled']) && $s['enabled'] === true;
 }
 
 /**

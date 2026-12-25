@@ -26,11 +26,28 @@ FPP 7, 8 and 9 installs follow the `fpp7`, `fpp8` and `fpp9` branches. Each gets
 
 A display has one sender at a time. Pairing a new FPP, or the Windows Relay for Light-O-Rama, replaces the old one.
 
-## Song voting (off by default)
+## Only count my show (off by default)
 
-Visitors pick the next song on your display page, and FPP plays it next. It needs two switches: **Let visitors pick the next song** on the plugin page, and song voting in Show tools on lightshunt.com. Both start off.
+For shows that use Remote Falcon or no voting: **Only count my show in Light Show Stats** on the Overview tab. It can be set before or after pairing, and unpairing keeps it.
 
-While both are on, the poller:
+While it is on:
+
+- Each now-playing report carries `"statsOnly": true` and no `upNext`. Light Hunt counts it and never shows it. The first report is `"state": "off"` with no song. Songs go only while Light Hunt answers `"statsOnly": true`; otherwise the page says Waiting and the player asks again in an hour. If your Light Hunt page is linked to Remote Falcon, the song and voting from there still show.
+- Once a day, and when the switch goes on, the poller posts `POST /api/relay/hardware` (pairing key as a Bearer token):
+
+```json
+{ "pixels": 4210, "outputs": 12,
+  "controllers": [ { "type": "E1.31", "count": 2 }, { "type": "Pixel strings", "count": 1 } ] }
+```
+
+  `lib/stats.php` counts these from `config/co-universes.json`, `co-pixelStrings.json`, `co-bbbStrings.json`, `co-other.json` and `channeloutputs.json`. `pixels` is the pixels on string ports plus network and LED panel channels divided by 3. `outputs` is string ports with pixels on them, plus network output rows, LED panel and serial outputs. Types are `E1.31`, `ArtNet`, `DDP`, `KiNet`, `Twinkly`, `Pixel strings`, `LED panels` and `Serial`. Addresses are read only to count controllers apart and are never sent. If a file is there but unreadable, or nothing is set up, nothing is sent.
+- Voting, the song names it uses, phone audio, visitor lights, Tune To, announcements, automatic thanks, schedule sync and the Show doctor summary are off. Their settings files are untouched, so turning the switch off restores them. Counting then stops until Light Hunt tells you it counts shows like yours.
+
+## Song voting (one switch, in Show tools)
+
+Visitors pick the next song on your display page, and FPP plays it next. It needs one switch: song voting in Show tools on lightshunt.com. Once paired, the plugin sends the song names of the running playlist, or with nothing running of tonight's first scheduled one (`lh_vote_catalog`), also while voting is off there. The switch on the Voting tab is on from pairing and is the owner's way to say no on the player: off, no names are sent and no pick is played. A player updated from an older version keeps what it had: on stays on, off stays off, and one that never pressed the switch is held (names go out, no pick is played) until Light Hunt has once answered that voting is off, or the owner presses the switch (`lh_voting_migrate`, `tests/one-switch.php`). A playlist without a single sound file (static lights before the show) leaves the show's list alone when it has fewer than three different sequences. Three or more count as a show, sound files or not. A poller that starts again in the middle of a song (an update, a crash) takes the open ballot over, so its votes stay. A song of exactly one minute, which FPP reads as 59 seconds, gets a ballot.
+
+While voting is on in Show tools, the poller:
 
 1. Sends the main section of the running playlist to `POST /api/relay/vote/catalog` when the playlist changes and every 10 minutes: one row per sequence or media entry, `{ "name": "Wizards in Winter.fseq", "media": "Wizards in Winter.mp3" }`. Pauses, scripts, commands, sub-playlists and the lead-in and lead-out are left out.
 2. Opens a round (`POST /api/relay/vote/round`) once a song of 60 seconds or more is playing with over 30 seconds left.
@@ -53,11 +70,23 @@ Falcon Player lists two commands from this plugin after its next restart. Use th
 
 FPP waits until a command's script ends, so the scripts (`commands/*.sh`) only leave a note in the data folder. The poller sends it to `POST /api/relay/vote/command` within about 5 seconds. While Light Hunt is out of reach, a voting command waits up to 12 hours and a request 2 minutes. The Voting tab shows the last command and what came of it.
 
-### Don't repeat a picked song (off by default, FPP 10.2)
+### Don't repeat a picked song (off by default, FPP 10.2 and 10.3 only)
 
-A pick plays early, and then once more when the playlist reaches it. With **Don't repeat a picked song** ticked, the show skips that second time if it comes within 30 minutes, once. Near the end of the song before it, the plugin inserts a playlist of one row, FPP's own `Start Playlist At Item` for the running show. FPP then moves inside the show: no song is cut off, the playlist file stays as it is, and the schedule still ends the show on time. A pause before the skipped song goes with it. A command or script in the way is never skipped, and then the song plays. The song's own intro goes with it too.
+A pick plays early, and then once more when the playlist reaches it. With **Don't repeat a picked song** ticked, the show skips that second time if it comes within 30 minutes, once. Near the end of the song before it, the plugin inserts a playlist of one row, FPP's own `Start Playlist At Item` for the running show. On FPP 10.2 and 10.3 the show then moves on in place: no song is cut off, the playlist file stays as it is, and the schedule still ends the show on time. A pause before the skipped song goes with it. A command or script in the way is never skipped, and then the song plays. The song's own intro goes with it too.
+
+FPP 10.4 and later handle that command differently: they stop the whole show and start it again at the chosen row. The show then counts as started by hand, and that night's LAST SONG sign, thank-you sign and closing announcement would not run. So on 10.4 and later the option does nothing, ticked or not, and the Voting tab says so. A picked song plays again when its own turn comes, as with the option off.
 
 The plugin leaves the show alone when the playlist is shuffled, has three rows or fewer, holds a nested playlist, a row that is switched off or a "play once" row, or plays a set number of loops. It also does nothing while the show is stopping, in the last minute before the schedule stops it, while the show plays on top of another list, or until the show has started over once after the plugin itself started. After an internet outage a pick may play twice. A Stop pressed in the last two seconds before a skip can get lost, so press it again if the show goes on. FPP holds one inserted playlist at a time, so a skip or a pick can push out one you insert yourself with Insert Playlist After Current.
+
+## Talking shout-outs (off by default)
+
+A singing prop says a visitor's shout-out. It only happens on a show with shout-outs switched on. Under **Talking prop** on the Voting tab:
+
+- **Find my singing props** reads the layout copy xLights keeps in each `.fseq` (xLights 2025.12+, FPP 9.3+), or an `xlights_rgbeffects.xml` the owner picks. The browser reads it.
+- A prop can talk only if it may glow: 25 or more color pixels on xLights' own list. Ticked faces are saved in `talking-faces.json`. Nothing is ticked to start.
+- For each clip with a mouth track, `lib/faces.php` writes `sequences/lighthunt-say-<id>.fseq`, as wide as the song before it, with 0 on every channel that is not a ticked face or a ticked glow light.
+- A `sequences/LightHunt-Talk-<phrase>.fseq` the owner rendered and uploaded plays instead. The plugin only reads it.
+- If no light file can be written, the clip is skipped and the winning song plays alone.
 
 ## Tune To matrix sign
 
@@ -69,7 +98,7 @@ Live output requires FPP 10.2 in player mode. Other players can preview layouts.
 4. Confirm the model is dedicated. **Test for 15 seconds** lights the panel with the station or QR layout, then releases it. Check the colors, orientation and QR from a parked car at night. **Enable sign** saves the selected messages and starts live updates.
 5. **Release sign** clears and disables the overlay. Use it before changing models, downgrading or giving the panel to another plugin. If FPP or another renderer has changed the pixels, check the overlay in FPP and disable it there before trying again.
 
-The sign uses the display name from pairing. It can show song titles, the next song, the winner, intermission and current voting or request prompts. Long names are shortened. The poller starts a separate PHP renderer for the sign. It reads local status every second and writes only changed frames. An expired invitation disappears. Offline or stale reports leave the station alone. Unpairing clears the sign settings. Show doctor checks fit, assignment and report freshness locally.
+The sign uses the display name from pairing. It can show song titles, the next song, the winner, intermission and current voting or request prompts. Long names are shortened. A show with shout-outs can also show a visitor's first name while its clip plays, off until **Shout-out name** is ticked, and never shortened. The poller starts a separate PHP renderer for the sign. It reads local status every second and writes only changed frames. An expired invitation disappears. Offline or stale reports leave the station alone. Unpairing clears the sign settings. Show doctor checks fit, assignment and report freshness locally.
 
 Anyone who can use the FPP web interface can test, enable or release the sign. The model, station and sign assignments stay on the player. New matrix codes open `/Q/` on Light Hunt. Show tools counts those scans separately. Older `/S/` links still work and combine older matrix and printed signs.
 
@@ -140,7 +169,8 @@ Only after you pair. Every 5 seconds the plugin reads `http://127.0.0.1/api/fppd
   "upNext": [
     { "name": "Wizards in Winter.fseq", "mediaFilename": "Wizards in Winter.mp3", "mediaTitle": "Wizards in Winter", "mediaArtist": "Trans-Siberian Orchestra" }
   ],
-  "relayVersion": "1.1.0"
+  "relayVersion": "1.2.0",
+  "fppVersion": "10.2"
 }
 ```
 
@@ -148,9 +178,18 @@ Only after you pair. Every 5 seconds the plugin reads `http://127.0.0.1/api/fppd
 - `mediaTitle` and `mediaArtist` come from the audio file's tags, read once per file through FPP's own `/api/media/<file>/meta`. They are left out when the file has none.
 - `showName` is the name of the running playlist.
 - `upNext` lists up to 3 songs that come next in that playlist, read from FPP's own `/api/playlist/<name>?mergeSubs=1` at most once a minute. Each has the sequence and/or audio file name and, when the audio file has them, its title and artist tags. It walks forward from FPP's current position, skips pauses, scripts and commands, loops the main section when the playlist repeats, and is left out for shuffled playlists or when the playlist on disk doesn't match what FPP is running.
-- `relayVersion` is the plugin version. The pairing step sends the plugin version too, then the code check. The now-playing report does not include the FPP version.
+- `relayVersion` is the plugin version. The pairing step sends the plugin version too, then the code check. The now-playing report also carries `fppVersion`, the Falcon Player version, so Show tools can tell Falcon Player 7 from 8 and later (phone audio needs 8).
 
-Public song details, timing and the playlist name appear on your display page. The report includes `supportVersion` (1 to accept tip notices, otherwise 0). It excludes sequences, audio files, network settings, location and passwords. Light Hunt replies with the viewer count, the public song details when available and voting flags. When voting is enabled on this player it sends `audienceVersion: 1` to request the current visitor action, its expiry and the queued song title. No announcement choices or recordings leave FPP.
+Public song details, timing and the playlist name appear on your display page. The report includes `supportVersion` (1 to accept tip notices, otherwise 0). It excludes sequences, audio files, network settings, location and passwords (sound files leave the player only through Phone audio, below, after the owner turns it on in Show tools on lightshunt.com). Light Hunt replies with the viewer count, the public song details when available and voting flags. When voting is enabled on this player it sends `audienceVersion: 1` to request the current visitor action, its expiry and the queued song title. No announcement choices or recordings leave FPP.
+
+### Phone audio
+
+Off until the owner accepts the terms and turns it on in Show tools. The player never starts it: the answer to `POST /api/relay/audio/clock` carries `send: true` while that switch is on, and anything else means send none and stop. Until then the `clock` process asks every 15 minutes, every minute once the answer carries `open: true` (phone audio is open for the show, switched on or not), and at once when the owner presses the button on the Phone audio tab. The tab shows only with `open`, or when it is on or stopped on this player. FPP 7 is told apart by a status without `version` and is never asked or sent from. After an upload, `done` is asked up to three times with the same id. A playlist FPP can't read leaves the pass open. A song answered 409 `removed` is never offered again. An upload address must be `https` and not on the player or the home network. A songs job that can't save its result (a full or read-only card) doesn't begin, and the poller waits 5 minutes, then 10, up to 6 hours. Needs FPP 8 or newer, because FPP 7 reports a song's position only in whole seconds. Two processes of their own (`audio-run.php`) do the work, never the poller:
+
+- `songs` asks `POST /api/relay/audio/song` with `{name, sha256, bytes, durationMs, type}` for each MP3 (up to 20 MB and 10 minutes) in the scheduled and running playlists, uploads the ones Light Hunt lacks to the `https` address it names (without the pairing key), then calls `/api/relay/audio/song/done`. It runs at the lowest priority and at 64 KB/s while the show plays. A show that starts during a fast upload ends that upload, and the file goes again at 64 KB/s. Two files with the same name in different folders are one song to Light Hunt, so the second is skipped with a line on the tab. When Light Hunt can't be reached the pass stays open and starts again after 5 minutes, then 10, up to 6 hours. A new press of the button never waits.
+- `clock` posts `{state, name, instance, startedAt, errorMs, next}` to `POST /api/relay/audio/clock` at every start, change and stop and every 4 to 5 seconds while a song plays. A stop names the play that stopped, unless the last report about it got no clear answer, and no `next` is named during the show's last song. `errorMs` is an estimate of how far off the start may be, not a limit. With nothing playing, a show with phone audio on repeats its stop every 7 minutes, so a switch-off in Show tools is heard in daylight too. When the process ends during a song it sends one last stop. `startedAt` is in Light Hunt's time, worked out from round trips, so the player's own date and time don't matter. Shout-out clips are never named.
+
+**Stop sending** on the Phone audio tab stops both, whatever Show tools says, and stopping the plugin ends both processes. Songs are looked over again once a day at noon in the show's own time zone. FPP is only read.
 
 ### Feedback
 
@@ -162,7 +201,7 @@ The **Send feedback** card on the plugin page posts to `https://lightshunt.com/a
   "message": "What you typed",
   "email": "only if you typed one",
   "context": {
-    "pluginVersion": "1.1.0",
+    "pluginVersion": "1.2.0",
     "fppVersion": "10.2",
     "fppBranch": "master",
     "phpVersion": "8.2.12",
@@ -175,7 +214,7 @@ The **Send feedback** card on the plugin page posts to `https://lightshunt.com/a
 }
 ```
 
-- This is where the FPP version and branch are sent. The now-playing report never includes them.
+- The FPP branch and the PHP version are sent only here. The now-playing report carries the FPP version too.
 - `log` is the last 20 lines of the plugin log, redacted before sending: home folder names become `<user>` (`/home/<name>`, `C:\Users\<name>`), IPv4 addresses become `<ip>`, `lhr_` keys become `<key>`. It is left out unless you tick the box, and **Show what's sent** shows it first. If the web user cannot read the log, it is left out silently.
 - When paired, the pairing key goes in the `Authorization` header (not the body) so Light Hunt can tell which display wrote. When not paired, the card asks for an optional email for a reply.
 - The server rejects messages under 5 or over 2000 characters, and limits reports per hour; the card shows "Too many reports, try again later."
@@ -190,7 +229,7 @@ On the player, the key lives in `plugindata/lighthunt-fpp-plugin/config.json` (m
 - A send counts only when Light Hunt answers `200` with `{ "ok": true }`. A bare `200` (a proxy or a login page) shows as a problem, not as Live.
 - Every interval uses a monotonic clock (`hrtime`), so a Pi that steps its clock when NTP first answers keeps its heartbeat. Wall time is used only for what the page shows.
 - A song that starts over (a one-song loop, or the same song twice) is reported at once: `seconds_played` dropping by more than 5 counts as a restart.
-- The plugin sends nothing, and says why on its page, in two cases. **Multisync remote:** `mode_name` is `remote` in `/api/fppd/status`, so pair the master instead. **Copied SD card:** the `uuid` in the status (FPP's hardware id; on a Pi it comes from the board) differs from the one stored at pairing. Players paired before 0.4.1 pin the first id they see.
+- The plugin sends nothing, and says why on its page, in two cases. **Multisync remote:** `mode_name` is `remote` in `/api/fppd/status`, so pair the master instead. **Copied SD card:** the `uuid` in the status (FPP's hardware id; on a Pi it comes from the board) differs from the one stored at pairing. Players paired before 0.4.1 pin the first id they see. FPP 10.5 gives a few boards that are not Raspberry Pis a new id. When the stored id starts with `M4-` and the new one with `M4-` or `M5-`, the plugin saves the new one, once per pairing, and goes on. A live Tune To sign on such a board says the player ID changed: release it and enable it again.
 - A timeout or 5xx from FPP's tag lookup is not remembered as "no tags"; it is tried again after a minute. Only a 200 or a 404 is cached.
 - `status.json` is rewritten every few seconds, so it lives in RAM (`/dev/shm/lighthunt-fpp-plugin-status.json`) when `/dev/shm` exists, and in the data folder when it does not.
 - `lib/lighthunt.php` (namespace `LightHunt`, so it cannot clash with FPP or other plugins) holds the mapping from FPP's status to the report (`lh_build_report`) and the poll loop (`lh_tick`).

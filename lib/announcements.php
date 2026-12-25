@@ -93,6 +93,9 @@ namespace LightHunt {
             if (!$play && ($in['enabled'] ?? null) === false) {
                 return lh_write_json('announcements.json', array()) ? array('ok' => true) : array('error' => lh_cant_save_message());
             }
+            if ($play && lh_stats_only()) {
+                return array('error' => 'Announcements are paused while this player only counts your show.');
+            }
             $pair = lh_aa_pair();
             $saved = lh_aa_settings($pair);
             $action = $in['action'] ?? null;
@@ -122,8 +125,8 @@ namespace LightHunt {
             }
 
             $state = lh_read_json('status.json');
-            if (!empty($state['intro']) || in_array($state['voting'] ?? '', array('queued', 'intro'), true)) {
-                return array('error'=>'Wait for the winning song to start before playing a recording.');
+            if (!empty($state['intro']) || !empty($state['shoutout']) || in_array($state['voting'] ?? '', array('queued', 'intro'), true)) {
+                return array('error'=>'Wait for the next song to start before playing a recording.');
             }
             $now = time();
             $cooldown = lh_voice_config($pair)['cooldown'] ?? 5;

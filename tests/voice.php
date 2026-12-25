@@ -126,6 +126,9 @@ verifyVoice(count($report['nights'])===7 && array_sum(array_column($report['nigh
 verifyVoice(strpos(json_encode($report),'early')===false && strpos(json_encode($report),$pair['key'])===false, 'no tip IDs or key on page');
 lh_write_json('status.json', array('intro'=>true));
 verifyVoice(isset(lh_aa_change(array('action'=>'parking','slot'=>$bindings['parking']), true, $http)['error']), 'manual waits for the intro to finish');
+// The error text, because a second try can also be refused for coming too soon.
+lh_write_json('status.json', array('shoutout'=>true));
+verifyVoice(strpos(lh_aa_change(array('action'=>'parking','slot'=>$bindings['parking']), true, $http)['error'] ?? '', 'Wait for the next song')===0, 'manual waits for a shout-out');
 verifyVoice(lh_aa_change(array('enabled'=>false),false,$http)['ok'] && !lh_voice_support_enabled(), 'master off disables capability');
 verifyVoice(!$tick(15500,$third) && count($commands)===8, 'no dispatch with master off');
 lighthuntfpppluginUnpair();

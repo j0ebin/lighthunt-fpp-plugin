@@ -53,6 +53,7 @@ function lh_handoff_intent(&$V, $fpp, $name, $playlist, $chain, $stage, $inserte
         'winnerTitle' => $V['winnerTitle'] ?? null, 'at' => $chain['at'],
         'from' => $V['sig'], 'played' => $V['played'], 'inserted' => $inserted,
         'showPos' => $pos, 'showRepeat' => $repeat, 'fromInserted' => $V['inWinner'],
+        'songInserted' => $chain['songInserted'] ?? null, // set for a shout-out only
         'ack' => $stage === 'song' && !empty($V['handoff']['ack']),
     );
     if (!lh_handoff_save($h)) {
@@ -96,7 +97,7 @@ function lh_handoff_restore(&$V, $cfg, $fpp, $mono)
         $h['uuid'] !== lh_fpp_uuid($fpp) || !is_int($h['at']) || $mono < $h['at'] ||
         !is_string($h['roundId']) || !is_string($h['intro']) || !is_string($h['song']) ||
         !is_string($h['from']) || !is_bool($h['inserted']) || !is_bool($h['fromInserted']) ||
-        !in_array($h['stage'], array('intro', 'song', 'played', 'not_played'), true)) {
+        !in_array($h['stage'], array('intro', 'shout', 'song', 'played', 'not_played'), true)) {
         if (is_file(lh_file('handoff.json'))) {
             lh_handoff_clear($V);
         }
@@ -120,14 +121,37 @@ function lh_handoff_restore(&$V, $cfg, $fpp, $mono)
     $V['inWinner'] = $h['fromInserted'];
     $V['openDone'] = true;
     $V['winnerTitle'] = $h['winnerTitle'] ?? null;
-    if ($h['stage'] === 'intro') {
+    if ($h['stage'] === 'intro' || $h['stage'] === 'shout') {
         $V['chain'] = array(
             'roundId' => $h['roundId'], 'intro' => $h['intro'], 'song' => $h['song'],
             'at' => $h['at'], 'playing' => false, 'restored' => true,
-        );
+        ) + ($h['stage'] === 'shout' ? array('songInserted' => ($h['songInserted'] ?? null) === true) : array());
     } else {
         $V['queued'] = array('roundId' => $h['roundId'], 'name' => $h['song'], 'chained' => true);
     }
+}
+
+/**
+ * The ballot that is open, for a poller that starts again in the middle of the song (an update, a crash). Light Hunt knows a
+ * ballot by the id of the play it was opened for, and a new id closes the open ballot and throws its votes away. With the
+ * same id it answers with the same ballot. Kept beside the status file, in memory: one small write a song.
+ */
+function lh_round_save($V, $until)
+{
+    lh_write_json('round.json', array('pair' => $V['pair'], 'instance' => $V['instance'], 'sig' => $V['sig'], 'played' => $V['played'], 'until' => $until));
+}
+
+/** Called once when the poller starts, after lh_handoff_restore. The song is taken as still playing; lh_vote_follow says otherwise if it is not. */
+function lh_round_restore(&$V, $mono)
+{
+    $r = lh_read_json('round.json');
+    if (!$r || $V['handoff'] !== null || ($r['pair'] ?? null) !== $V['pair'] || !is_string($r['instance'] ?? null) || !is_string($r['sig'] ?? null)
+        || !is_numeric($r['until'] ?? null) || $mono >= $r['until']) {
+        return; // another pairing, another start of the computer, or the song is over by now
+    }
+    $V['sig'] = $r['sig'];
+    $V['played'] = $r['played'] ?? null;
+    $V['instance'] = $r['instance'];
 }
 
 /** A pause can outlast the handoff. A later song in another show cannot settle this vote. */
