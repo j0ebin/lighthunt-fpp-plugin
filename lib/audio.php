@@ -1,6 +1,8 @@
 <?php
 namespace LightHunt;
 
+require_once __DIR__ . '/multisync.php';
+
 /**
  * Phone audio, the player's side. Off until the owner turns it on in Show tools on Light Hunt. Two processes of their
  * own (audio-run.php) do the work, so nothing here can hold up the poller that queues songs or Falcon Player itself:
@@ -19,6 +21,11 @@ const LH_AUDIO_LAG = 60;          // Falcon Player's own reading can trail the s
 const LH_AUDIO_MOVED = 250;       // a start that moved more than this is a new start: a seek, a pause, the song again
 const LH_AUDIO_FLOOR = 15;        // error that no number of readings takes away: Falcon Player counts in steps of 10 ms
 const LH_AUDIO_DRIFT = 0.0005;    // how far this clock can stray per ms: Linux may bend it by this much while it corrects the time
+const LH_AUDIO_SKEW_MIN_SPAN = 60000.0; // minimum span (ms) before 2-parameter linear skew estimator activates
+const LH_AUDIO_SKEW_MIN_SAMPLES = 8;    // minimum low-RTT samples before skew estimator activates
+const LH_AUDIO_SKEW_MAX_PPM = 5000.0;   // safe clamp bound on estimated clock skew (+/- 5000 ppm)
+const LH_AUDIO_SKEW_BUCKET = 3000.0;    // minimum spacing (ms) between stored skew history samples
+const LH_AUDIO_SKEW_MAX_HIST = 48;      // bounded skew history buffer size
 const LH_AUDIO_QUICK = 40;        // a reading that took at most twice this is quick. The first word about a song waits for one, for up to 1.5 seconds
 const LH_AUDIO_NEVER = 900000;    // a show phone audio is not open for is asked about it this seldom: Light Hunt hears from every player
 const LH_AUDIO_OFF = 60000;       // Light Hunt said off: ask again after this (LH_AUDIO_NEVER where phone audio is not open)
@@ -123,10 +130,12 @@ function lh_audio_new()
         // What Falcon Player names now, since when, and when it last named another song. 'play' is what Light Hunt is told.
         'song' => null, 'since' => 0.0, 'before' => null, 'looked' => null, 'last' => null, 'play' => null,
         'reads' => array(), 'odd' => array(), 'unsure' => false,
+        'shout' => null, // active lighthunt-say-<uuid>.wav clip tracked while stopped between songs
         'samples' => array(), 'sent' => null, 'nextTry' => 0.0, 'fails' => 0, 'askAt' => null, 'old' => false,
         'told' => null, // the last play Light Hunt took as playing. Not kept over a restart: a stop then names none, and always counts
         'doubt' => false, // a "playing" report got no clear answer: Light Hunt may know a play this player is not sure of
         'best' => null,   // the narrowest answer about Light Hunt's clock so far, kept for as long as it still tells something
+        'skewSamples' => array(), 'skewPpm' => 0.0, 'skewDrift' => LH_AUDIO_DRIFT,
     );
 }
 
@@ -152,6 +161,65 @@ function lh_audio_misfit($read, $reads)
     return min(0, $read['most'] + 2 * LH_AUDIO_LAG - max(array_column($reads, 'least')));
 }
 
+/** Extracts a shout-out UUID from `lighthunt-say-<uuid>.wav`, or null. */
+function lh_audio_shoutout_id($report)
+{
+    $name = basename((string) ($report['mediaFilename'] ?? ''));
+    return preg_match('/^lighthunt-say-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.wav$/i', $name, $m) === 1
+        ? strtolower($m[1]) : null;
+}
+
+/** Tracks an active shout-out clip in `$A['shout']` while keeping song transition state untouched. */
+function lh_audio_follow_shoutout(&$A, $fpp, $report, $a, $b, $behind)
+{
+    $id = $report['state'] === 'playing' ? lh_audio_shoutout_id($report) : null;
+    $ms = $fpp['milliseconds_elapsed'] ?? null;
+    if ($id === null || !is_numeric($ms)) {
+        $A['shout'] = null;
+        return;
+    }
+    $s = is_array($A['shout']) && $A['shout']['id'] === $id
+        ? $A['shout']
+        : array('id' => $id, 'since' => $b, 'before' => $A['looked'], 'reads' => array(), 'startedAt' => null, 'durationMs' => null);
+    if ($ms >= 30) {
+        // Ignore stale position carried over from the previous song (seen for up to ~0.7 s on FPP 10.2).
+        if ($s['before'] !== null && $b - $s['since'] < 2000 && $b - $ms < $s['before'] - 300) {
+            $s['reads'] = array();
+            $s['startedAt'] = null;
+            $s['durationMs'] = null;
+            $A['shout'] = $s;
+            return;
+        }
+        $read = array('at' => $b, 'least' => $a - $ms + $behind, 'most' => $b - $ms + $behind, 'half' => ($b - $a) / 2);
+        if ($s['reads'] && lh_audio_misfit($read, $s['reads']) != 0) {
+            // Invalidate previously settled timing so a seek or restart never re-publishes a stale start.
+            $s['reads'] = array();
+            $s['startedAt'] = null;
+            $s['durationMs'] = null;
+        }
+        $s['reads'][] = $read;
+        $s['reads'] = array_slice($s['reads'], -20);
+        // Same 3-read settling rule as songs so two agreeing stale reads can never publish a bogus start.
+        if (count($s['reads']) >= 3) {
+            $s['startedAt'] = lh_audio_start($s['reads']);
+            $rawRem = $fpp['seconds_remaining'] ?? null;
+            $rem = is_numeric($rawRem) ? (float) $rawRem : lh_seconds($rawRem);
+            if ($rem !== null && $rem > 0) {
+                $dur = (int) round($ms + $rem * 1000);
+                if ($dur >= 500 && $dur <= 30000) {
+                    $s['durationMs'] = $dur;
+                }
+            }
+        }
+    } elseif ($s['startedAt'] !== null) {
+        // Clip restarted below playable threshold: invalidate prior start until it settles again.
+        $s['reads'] = array();
+        $s['startedAt'] = null;
+        $s['durationMs'] = null;
+    }
+    $A['shout'] = $s;
+}
+
 /**
  * Takes in one look at Falcon Player, asked at $a and answered at $b. For a moment after a change Falcon Player can show the
  * song before, or the new song with the old one's position (up to 0.7 seconds, seen on 10.2), so a start counts only when three
@@ -161,6 +229,7 @@ function lh_audio_misfit($read, $reads)
 function lh_audio_follow(&$A, $fpp, $a, $b, $behind = 0)
 {
     $report = lh_build_report($fpp);
+    lh_audio_follow_shoutout($A, $fpp, $report, $a, $b, $behind);
     $ms = $fpp['milliseconds_elapsed'] ?? null; // Falcon Player 8 and newer
     $playing = $report['state'] === 'playing' && isset($report['mediaFilename']) && !lh_shout_is_clip($report);
     $A['old'] = $playing && !is_numeric($ms);
@@ -226,25 +295,153 @@ function lh_audio_follow(&$A, $fpp, $a, $b, $behind = 0)
     }
 }
 
-/** How long to wait before the next look, in ms: often around a change, once a second in the middle of a song, seldom when nothing plays. */
+/** How long to wait before the next look, in ms: fast around changes and 250 ms mid-song (4x faster skip detection), seldom when off. */
 function lh_audio_pause($A, $fpp, $now)
 {
     if ($A['song'] !== null) {
-        if ($A['play'] === null || $A['play']['name'] !== $A['song'] || $A['odd'] || $A['unsure']) {
+        if ($A['play'] === null || $A['play']['name'] !== $A['song'] || $A['unsure']) {
             // Ten looks a second settle a start. A song that is named but never gets one (its position stays at 0, a
             // sequence that waits) is not worth that for long.
             return $now - $A['since'] < 8000 ? 100 : 1000;
+        }
+        if ($A['odd']) {
+            // Mid-song seek or slip: fast-poll from the first odd reading so seeks settle in ~1.2 s instead of 3+ s.
+            return $now - $A['odd'][0]['at'] < 8000 ? 100 : 1000;
         }
         if ($A['reads'] && end($A['reads'])['least'] - LH_AUDIO_FLOOR > min(array_column($A['reads'], 'most'))) {
             return 150; // the newest look says the song started later than an earlier one did: a slip, or a stale position
         }
         $left = 1000 * (lh_seconds($fpp['seconds_remaining'] ?? null) ?? 10);
-        return count($A['reads']) < 10 || $left < 3500 ? 150 : 1000;
+        return count($A['reads']) < 10 || $left < 3500 ? 150 : 250;
+    }
+    if (is_array($A['shout'] ?? null)) {
+        if (($A['shout']['startedAt'] ?? null) === null) {
+            return 100;
+        }
+        $left = 1000 * (lh_seconds($fpp['seconds_remaining'] ?? null) ?? 10);
+        return count($A['shout']['reads'] ?? array()) < 10 || $left < 3500 ? 150 : 250;
     }
     return !$fpp || $A['old'] || lh_build_report($fpp)['state'] === 'off' ? 2000 : ($now - $A['since'] < 60000 ? 200 : 1000);
 }
 
 /* ---------- Light Hunt's clock ---------- */
+
+/**
+ * Updates the bounded 2-parameter linear clock-skew estimator (skewPpm, skewDrift) from low-RTT samples.
+ * Stays inactive (skewPpm = 0, skewDrift = LH_AUDIO_DRIFT) until low-RTT samples span >= 60 s with >= 8 samples.
+ */
+function lh_audio_skew_update(&$A, $new)
+{
+    $hist = isset($A['skewSamples']) && is_array($A['skewSamples']) ? $A['skewSamples'] : array();
+    $nowAt = (float) $new['at'];
+    $newWidth = (float) $new['most'] - (float) $new['least'];
+    if ($hist) {
+        $prev = end($hist);
+        $stepDt = max(0.0, $nowAt - (float) $prev['at']);
+        $maxStep = $stepDt * 0.0055 + 10.0;
+        if ((float) $new['most'] < (float) $prev['least'] - $maxStep || (float) $new['least'] > (float) $prev['most'] + $maxStep) {
+            // Step jump exceeds +/- 5500 ppm: reset skew history cleanly.
+            $A['skewSamples'] = array($new);
+            $A['skewPpm'] = 0.0;
+            $A['skewDrift'] = LH_AUDIO_DRIFT;
+            return;
+        }
+        if ($nowAt - (float) $prev['at'] < LH_AUDIO_SKEW_BUCKET) {
+            $prevWidth = (float) $prev['most'] - (float) $prev['least'];
+            if ($newWidth < $prevWidth * 0.75) {
+                $hist[count($hist) - 1] = $new;
+            }
+        } else {
+            $hist[] = $new;
+        }
+    } else {
+        $hist[] = $new;
+    }
+
+    $cutoff = $nowAt - LH_AUDIO_KEEP;
+    $hist = array_values(array_filter($hist, function ($item) use ($cutoff) {
+        return (float) $item['at'] >= $cutoff;
+    }));
+    if (count($hist) > LH_AUDIO_SKEW_MAX_HIST) {
+        $hist = array_slice($hist, -LH_AUDIO_SKEW_MAX_HIST);
+    }
+    $A['skewSamples'] = $hist;
+
+    $minWidth = INF;
+    foreach ($hist as $item) {
+        $w = (float) $item['most'] - (float) $item['least'];
+        if ($w < $minWidth) {
+            $minWidth = $w;
+        }
+    }
+    $rttGate = min(600.0, $minWidth * 2.5 + 40.0);
+    $low = array();
+    foreach ($hist as $item) {
+        if ((float) $item['most'] - (float) $item['least'] <= $rttGate) {
+            $low[] = $item;
+        }
+    }
+
+    if (count($low) < LH_AUDIO_SKEW_MIN_SAMPLES || ((float) end($low)['at'] - (float) $low[0]['at']) < LH_AUDIO_SKEW_MIN_SPAN) {
+        $A['skewPpm'] = 0.0;
+        $A['skewDrift'] = LH_AUDIO_DRIFT;
+        return;
+    }
+
+    if (count($low) > 32) {
+        $low = array_slice($low, -32);
+    }
+    $slopes = array();
+    $hullMin = -INF;
+    $hullMax = INF;
+    $n = count($low);
+    for ($i = 0; $i < $n - 1; $i++) {
+        $si = $low[$i];
+        $ti = (float) $si['at'];
+        $mi = ((float) $si['least'] + (float) $si['most']) / 2.0;
+        for ($j = $i + 1; $j < $n; $j++) {
+            $sj = $low[$j];
+            $dt = (float) $sj['at'] - $ti;
+            if ($dt < 10000.0) {
+                continue;
+            }
+            $mj = ((float) $sj['least'] + (float) $sj['most']) / 2.0;
+            $slopes[] = ($mj - $mi) / $dt;
+            if ($dt >= 15000.0) {
+                $loRate = ((float) $sj['least'] - (float) $si['most']) / $dt;
+                $hiRate = ((float) $sj['most'] - (float) $si['least']) / $dt;
+                if ($loRate > $hullMin) $hullMin = $loRate;
+                if ($hiRate < $hullMax) $hullMax = $hiRate;
+            }
+        }
+    }
+    if (!$slopes) {
+        $A['skewPpm'] = 0.0;
+        $A['skewDrift'] = LH_AUDIO_DRIFT;
+        return;
+    }
+    sort($slopes);
+    $cnt = count($slopes);
+    $midIdx = intdiv($cnt, 2);
+    $slopeEst = ($cnt % 2 === 1) ? $slopes[$midIdx] : ($slopes[$midIdx - 1] + $slopes[$midIdx]) / 2.0;
+    $halfHull = 0.0;
+    if ($hullMin > -INF && $hullMax < INF && $hullMin <= $hullMax) {
+        $slopeEst = min($hullMax, max($hullMin, $slopeEst));
+        $halfHull = ($hullMax - $hullMin) / 2.0;
+    }
+    $maxSlope = LH_AUDIO_SKEW_MAX_PPM / 1e6;
+    $slopeEst = min($maxSlope, max(-$maxSlope, $slopeEst));
+
+    $devs = array();
+    foreach ($slopes as $sl) {
+        $devs[] = abs($sl - $slopeEst);
+    }
+    sort($devs);
+    $p90Idx = min(count($devs) - 1, (int) floor(count($devs) * 0.9));
+    $dev90 = $devs[$p90Idx];
+    $A['skewPpm'] = $slopeEst * 1e6;
+    $A['skewDrift'] = max(LH_AUDIO_DRIFT, min(0.0025, max($halfHull, $dev90)));
+}
 
 /**
  * Keeps one answer: asked at $t0, answered at $t1. $server is Light Hunt's time in the middle of its work, and $took is how long
@@ -256,12 +453,17 @@ function lh_audio_sample(&$A, $t0, $t1, $server, $took)
     $new = array('at' => $t1, 'least' => $server - 0.5 - $t1 + $half, 'most' => $server + 0.5 - $t0 - $half);
     $A['samples'][] = $new;
     $A['samples'] = array_slice($A['samples'], -12);
+    lh_audio_skew_update($A, $new);
     // The twelve newest answers cover under a minute. A line that turns slow one way for longer (this player's own upload of a
     // song, somebody's video call) makes every answer slow and off to one side. So the quickest answer is kept beside them, as
     // a time server does: it had the least room to be lopsided.
     $best = $A['best'] ?? null;
-    $stray = $best === null ? 0 : max(0, $t1 - $best['at']) * LH_AUDIO_DRIFT;
-    $fits = $best !== null && $best['least'] - $stray <= $new['most'] && $best['most'] + $stray >= $new['least'];
+    $skewRate = max(-LH_AUDIO_SKEW_MAX_PPM, min(LH_AUDIO_SKEW_MAX_PPM, (float) ($A['skewPpm'] ?? 0.0))) / 1e6;
+    $driftRate = max(LH_AUDIO_DRIFT, (float) ($A['skewDrift'] ?? LH_AUDIO_DRIFT));
+    $dtBest = $best === null ? 0.0 : max(0.0, $t1 - $best['at']);
+    $shiftBest = $dtBest * $skewRate;
+    $stray = $dtBest * $driftRate;
+    $fits = $best !== null && $best['least'] + $shiftBest - $stray <= $new['most'] && $best['most'] + $shiftBest + $stray >= $new['least'];
     // A new answer takes its place when it is about as quick (half as slow again is still "as quick": the fresher one wins),
     // when the kept one is too old to trust, or when the two contradict each other.
     if (!$fits || $t1 - $best['at'] > LH_AUDIO_KEEP || $new['most'] - $new['least'] <= ($best['most'] - $best['least']) * 1.5 + 10) {
@@ -274,15 +476,19 @@ function lh_audio_sample(&$A, $t0, $t1, $server, $took)
  * What to add to this player's clock to get Light Hunt's, and how far off that can be. One answer gives half its round trip.
  * Where the limits of several overlap is narrower than any one of them. Null before the first answer.
  */
-function lh_audio_offset($samples, $now, $best = null)
+function lh_audio_offset($samples, $now, $best = null, $skewPpm = 0.0, $drift = LH_AUDIO_DRIFT)
 {
+    $skewRate = max(-LH_AUDIO_SKEW_MAX_PPM, min(LH_AUDIO_SKEW_MAX_PPM, (float) $skewPpm)) / 1e6;
+    $driftRate = max(LH_AUDIO_DRIFT, (float) $drift);
     $least = -INF;
     $most = INF;
     $kept = false;
     foreach (array_merge(array_reverse($samples), $best === null ? array() : array($best)) as $s) {
-        $stray = max(0, $now - $s['at']) * LH_AUDIO_DRIFT;
-        $l = max($least, $s['least'] - $stray);
-        $m = min($most, $s['most'] + $stray);
+        $dt = max(0.0, $now - $s['at']);
+        $shift = $dt * $skewRate;
+        $stray = $dt * $driftRate;
+        $l = max($least, $s['least'] + $shift - $stray);
+        $m = min($most, $s['most'] + $shift + $stray);
         if ($l > $m) {
             break; // an older answer that no longer fits: the newer ones count
         }
@@ -298,9 +504,10 @@ function lh_audio_offset($samples, $now, $best = null)
         // Every newer answer was slower than the kept one, so the line has turned slow. The middle of the kept answer is then
         // the best guess, as far as the newer ones allow it: the middle of what a slow line leaves sits far to one side. An
         // estimate, as errorMs is: it takes this player's clock to stray far less than LH_AUDIO_DRIFT allows, which is the rule.
-        $add = min($most, max($least, ($best['least'] + $best['most']) / 2));
+        $bestShift = max(0.0, $now - $best['at']) * $skewRate;
+        $add = min($most, max($least, ($best['least'] + $best['most']) / 2 + $bestShift));
     }
-    return array('add' => $add, 'error' => ($most - $least) / 2);
+    return array('add' => $add, 'error' => max($add - $least, $most - $add));
 }
 
 /* ---------- Telling Light Hunt ---------- */
@@ -348,7 +555,7 @@ function lh_audio_tick(&$A, $io)
     }
 
     $play = $A['play'];
-    $clock = lh_audio_offset($A['samples'], $b, $A['best'] ?? null);
+    $clock = lh_audio_offset($A['samples'], $b, $A['best'] ?? null, $A['skewPpm'] ?? 0.0, $A['skewDrift'] ?? LH_AUDIO_DRIFT);
     $fresh = count(array_filter($A['samples'], function ($s) use ($b) { return $b - $s['at'] < 45000; })); // more than three at one every 4 seconds, so the pace holds
     // A start in Light Hunt's time needs Light Hunt's time first. Nothing has been said about this song yet, so ask with a stop.
     // Only before the first word about a play: a song the phones already play is never stopped to ask the time.
@@ -368,6 +575,18 @@ function lh_audio_tick(&$A, $io)
         // other play than the one it knows, so a stop that arrives late cannot silence the song after it.
         $doc['instance'] = $A['told'];
     }
+    $shout = $A['shout'] ?? null;
+    if ($doc['state'] === 'stopped' && is_array($shout) && $shout['startedAt'] !== null && $clock !== null) {
+        $shoutPayload = array(
+            'id' => $shout['id'],
+            'startedAt' => round($shout['startedAt'] + $clock['add']),
+            'errorMs' => (int) ceil($clock['error'] / 2 + min(array_column($shout['reads'], 'half') ?: array(0)) + LH_AUDIO_FLOOR),
+        );
+        if (is_int($shout['durationMs'])) {
+            $shoutPayload['durationMs'] = $shout['durationMs'];
+        }
+        $doc['shoutout'] = $shoutPayload;
+    }
     // The poller works out the next song every 5 seconds. A stop that was pressed since then is seen here first.
     $stopping = in_array(strtolower(trim((string) ($fpp['status_name'] ?? ''))), array('stopping gracefully', 'stopping now'), true);
     $doc['next'] = $stopping ? null : call_user_func($io['next']);
@@ -375,13 +594,14 @@ function lh_audio_tick(&$A, $io)
     if ($doc['next'] !== null && isset($io['clipFirst']) && call_user_func($io['clipFirst'])) {
         $doc['clipFirst'] = true;
     }
-    $what = array($doc['state'], $doc['instance'] ?? null, $doc['next'], isset($doc['clipFirst']));
+    $what = array($doc['state'], $doc['instance'] ?? null, $doc['next'], isset($doc['clipFirst']), $doc['shoutout']['id'] ?? null);
     $since = $A['sent'] === null ? INF : $b - $A['sent']['at'];
     // The first few answers sharpen the clock quickly. After that a song is repeated every 4 to 5 seconds, and a stop only while a show runs.
     // With nothing playing, a show that has phone audio open still says "stopped" every 7 minutes: the answer tells it
     // when the owner switched off in Show tools, so an upload ends and nothing is read at noon. Others ask as before.
-    $beat = $play !== null ? ($fresh < 4 ? 2000 : LH_AUDIO_SONG_BEAT) : ($wait < 2000 ? 3 * LH_AUDIO_BEAT : (lh_audio_open() ? LH_AUDIO_IDLE_BEAT : INF));
-    $moved = isset($doc['startedAt'], $A['sent']['startedAt']) && abs($doc['startedAt'] - $A['sent']['startedAt']) > 20 && $since >= 1000;
+    $beat = ($play !== null || isset($doc['shoutout'])) ? ($fresh < 4 ? 2000 : LH_AUDIO_SONG_BEAT) : ($wait < 2000 ? 3 * LH_AUDIO_BEAT : (lh_audio_open() ? LH_AUDIO_IDLE_BEAT : INF));
+    $moved = (isset($doc['startedAt'], $A['sent']['startedAt']) && abs($doc['startedAt'] - $A['sent']['startedAt']) > 20 && $since >= 1000)
+        || (isset($doc['shoutout']['startedAt'], $A['sent']['shoutoutStartedAt']) && abs($doc['shoutout']['startedAt'] - $A['sent']['shoutoutStartedAt']) > 20 && $since >= 1000);
     if (!$ask && $A['sent'] !== null && $what === $A['sent']['what'] && $since < $beat && !$moved) {
         return $wait;
     }
@@ -400,7 +620,7 @@ function lh_audio_tick(&$A, $io)
         lh_audio_flag($A, 'site', ($r['json']['send'] ?? null) === true);
         lh_audio_flag($A, 'open', ($r['json']['open'] ?? null) === true);
         $A['askAt'] = $on ? null : $t1 + LH_AUDIO_OFF;
-        $A['sent'] = $on ? array('what' => $what, 'at' => $t1, 'startedAt' => $doc['startedAt'] ?? null) : null;
+        $A['sent'] = $on ? array('what' => $what, 'at' => $t1, 'startedAt' => $doc['startedAt'] ?? null, 'shoutoutStartedAt' => $doc['shoutout']['startedAt'] ?? null) : null;
         $A['told'] = $on && $doc['state'] === 'playing' ? $doc['instance'] : ($on ? $A['told'] : null);
         lh_audio_save($A, $on ? 'on' : 'off', $doc);
         return $ask && $on ? 50 : $wait;
@@ -466,7 +686,9 @@ function lh_audio_save($A, $result, $doc)
 {
     lh_write_json('audio-live.json', array('result' => $result, 'updatedAt' => time(), 'name' => $doc['name'] ?? null, 'errorMs' => $doc['errorMs'] ?? null,
         'key' => $A['key'] === null ? null : hash('sha256', $A['key']), 'boot' => lh_audio_boot(), 'at' => lh_audio_ms(),
-        'play' => $A['play'], 'last' => $A['last'], 'samples' => $A['samples'], 'old' => $A['old']), 0644);
+        'play' => $A['play'], 'last' => $A['last'], 'samples' => $A['samples'], 'best' => $A['best'] ?? null,
+        'skewSamples' => $A['skewSamples'] ?? array(), 'skewPpm' => $A['skewPpm'] ?? 0.0, 'skewDrift' => $A['skewDrift'] ?? LH_AUDIO_DRIFT,
+        'old' => $A['old']), 0644);
 }
 
 /** Changes with every start of the computer, when the monotonic clock starts over too. */
@@ -486,6 +708,10 @@ function lh_audio_restore($now)
         $A['play'] = $was['play'];
         $A['last'] = $was['last'];
         $A['samples'] = $was['samples'];
+        if (isset($was['best']) && is_array($was['best'])) $A['best'] = $was['best'];
+        if (isset($was['skewSamples']) && is_array($was['skewSamples'])) $A['skewSamples'] = $was['skewSamples'];
+        if (isset($was['skewPpm']) && is_numeric($was['skewPpm'])) $A['skewPpm'] = (float) $was['skewPpm'];
+        if (isset($was['skewDrift']) && is_numeric($was['skewDrift'])) $A['skewDrift'] = (float) $was['skewDrift'];
         $A['since'] = $now;
     }
     return $A;
@@ -550,6 +776,188 @@ function lh_audio_clip_first($V)
 }
 
 /**
+ * Converts a parsed FPP MultiSync media event (from lh_multisync_parse) into an FPP status
+ * array suitable for lh_audio_follow() / lh_build_report(), preserving metadata fields
+ * (version, uuid, mode_name, current_playlist) from an optional base status.
+ *
+ * Returns null for 'open' (pre-play prepare) or invalid events. Pure.
+ */
+function lh_audio_multisync_to_status($event, $base = null)
+{
+    if (!is_array($event) || !isset($event['action']) || !is_string($event['action'])) {
+        return null;
+    }
+    $action = $event['action'];
+    $out = is_array($base) ? $base : array();
+
+    if ($action === 'start' || $action === 'sync') {
+        $file = isset($event['file']) && is_string($event['file']) ? $event['file'] : '';
+        if ($file === '') {
+            return null;
+        }
+        $sec = isset($event['seconds']) && is_numeric($event['seconds']) ? (float) $event['seconds'] : -1.0;
+        if (is_nan($sec) || !is_finite($sec) || $sec < 0.0) {
+            return null;
+        }
+        $ms = (int) round($sec * 1000.0);
+        if (($out['current_song'] ?? '') !== $file) {
+            $out['current_sequence'] = '';
+            unset($out['seconds_remaining']);
+        }
+        $out['status_name'] = 'playing';
+        $out['current_song'] = $file;
+        $out['milliseconds_elapsed'] = $ms;
+        $out['seconds_played'] = (string) intdiv($ms, 1000);
+        return $out;
+    }
+
+    if ($action === 'stop') {
+        $out['status_name'] = 'idle';
+        $out['current_song'] = '';
+        $out['current_sequence'] = '';
+        $out['milliseconds_elapsed'] = 0;
+        $out['seconds_played'] = '0';
+        $out['seconds_remaining'] = '0';
+        return $out;
+    }
+
+    return null;
+}
+
+/**
+ * Merges a freshly received MultiSync media event with an HTTP /api/fppd/status reading.
+ * Prefers the HTTP reading when it already reflects the MultiSync state (preserving exact
+ * HTTP RTT bounds for lh_audio_follow), and applies the MultiSync event immediately whenever
+ * HTTP failed or lags behind a song start, stop, or mid-song seek. Pure.
+ */
+function lh_audio_multisync_merge($fpp, $event, $fallbackBase = null)
+{
+    if (!is_array($event)) {
+        return $fpp;
+    }
+    $msStatus = lh_audio_multisync_to_status($event, is_array($fpp) ? $fpp : $fallbackBase);
+    if ($msStatus === null) {
+        return $fpp;
+    }
+    if (!is_array($fpp)) {
+        return $msStatus;
+    }
+    $action = $event['action'] ?? null;
+    $report = lh_build_report($fpp);
+    if ($action === 'stop') {
+        return $report['state'] === 'playing' ? $msStatus : $fpp;
+    }
+    if ($action === 'start' || $action === 'sync') {
+        if ($report['state'] !== 'playing' || ($fpp['current_song'] ?? '') !== $event['file']) {
+            return $msStatus;
+        }
+        if ($action === 'sync' && isset($fpp['milliseconds_elapsed']) && is_numeric($fpp['milliseconds_elapsed'])
+            && abs((float) $fpp['milliseconds_elapsed'] - (float) $msStatus['milliseconds_elapsed']) > LH_AUDIO_MOVED) {
+            return $msStatus;
+        }
+    }
+    return $fpp;
+}
+
+/**
+ * Zero-delay IPC bus path between the poller (lighthunt-daemon.php) and audio-run.php.
+ * Lives in /dev/shm/lighthunt-vote-next.json in RAM when available, falling back to the state dir.
+ */
+function lh_vote_next_path($dir = null)
+{
+    if (is_string($dir) && $dir !== '') {
+        return rtrim($dir, '/') . '/lighthunt-vote-next.json';
+    }
+    $shm = getenv('LIGHTHUNT_SHM_DIR') ?: '/dev/shm';
+    return is_dir($shm) && is_writable($shm)
+        ? rtrim($shm, '/') . '/lighthunt-vote-next.json'
+        : lh_data_dir() . '/lighthunt-vote-next.json';
+}
+
+/**
+ * Atomically publishes the newly queued or cleared next song & clipFirst flag so audio-run.php
+ * picks it up in < 100 ms instead of waiting up to 5 seconds for the next status.json refresh.
+ */
+function lh_vote_next_write($nextMedia, $clipFirst, $dir = null, $now = null)
+{
+    $path = lh_vote_next_path($dir);
+    $parent = dirname($path);
+    if (!is_dir($parent) || !is_writable($parent)) {
+        return false;
+    }
+    $payload = array(
+        'nextMedia' => is_string($nextMedia) && $nextMedia !== '' ? $nextMedia : null,
+        'clipFirst' => (bool) $clipFirst,
+        'at' => $now !== null ? (float) $now : microtime(true),
+    );
+    $tmp = $path . '.' . getmypid() . '.' . mt_rand(1000, 9999) . '.tmp';
+    $old = umask(0077);
+    $body = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    $ok = $body !== false && @file_put_contents($tmp, $body) === strlen($body);
+    umask($old);
+    if (!$ok) {
+        @unlink($tmp);
+        return false;
+    }
+    @chmod($tmp, 0644);
+    if (!@rename($tmp, $path)) {
+        @unlink($tmp);
+        return false;
+    }
+    return true;
+}
+
+/** Reads the fresh vote-next IPC file if present and < $maxAge seconds old; otherwise null. */
+function lh_vote_next_read($dir = null, $now = null, $maxAge = 30.0)
+{
+    $path = lh_vote_next_path($dir);
+    $raw = @file_get_contents($path);
+    if ($raw === false) {
+        return null;
+    }
+    $data = json_decode($raw, true, 512, JSON_INVALID_UTF8_SUBSTITUTE);
+    if (!is_array($data) || !isset($data['at']) || !is_numeric($data['at'])) {
+        return null;
+    }
+    $t = $now !== null ? (float) $now : microtime(true);
+    $at = (float) $data['at'];
+    if ($t - $at >= $maxAge || $at > $t + 5.0) {
+        return null;
+    }
+    $nextMedia = isset($data['nextMedia']) && is_string($data['nextMedia']) && $data['nextMedia'] !== '' ? $data['nextMedia'] : null;
+    return array(
+        'nextMedia' => $nextMedia,
+        'clipFirst' => !empty($data['clipFirst']),
+        'at' => $at,
+    );
+}
+
+/**
+ * Resolves the current nextMedia and clipFirst for audio-run.php, preferring vote-next.json
+ * whenever it is newer than status.json and < 30 s old.
+ */
+function lh_audio_read_next($dir = null, $now = null)
+{
+    $statusPath = lh_file('status.json');
+    clearstatcache(true, $statusPath);
+    $status = lh_read_json('status.json');
+    $statusTime = 0.0;
+    if (is_array($status) && isset($status['statusAt']) && is_numeric($status['statusAt'])) {
+        $statusTime = (float) $status['statusAt'];
+    } elseif (is_file($statusPath)) {
+        $mtime = @filemtime($statusPath);
+        $statusTime = $mtime !== false ? (float) $mtime : 0.0;
+    }
+    $voteNext = lh_vote_next_read($dir, $now, 30.0);
+    if ($voteNext !== null && $voteNext['at'] > $statusTime) {
+        return array('nextMedia' => $voteNext['nextMedia'], 'clipFirst' => $voteNext['clipFirst']);
+    }
+    $fallbackNext = is_array($status) && isset($status['nextMedia']) && is_string($status['nextMedia']) && $status['nextMedia'] !== ''
+        ? $status['nextMedia'] : null;
+    return array('nextMedia' => $fallbackNext, 'clipFirst' => is_array($status) && !empty($status['nextClipFirst']));
+}
+
+/**
  * How many ms the lights run behind the position Falcon Player reports: its "mediaOffset" setting, either sign. Read in
  * Falcon Player's source for 8.5, 9.5, 10.2 and 10.6, which all do the same: the lights are sent for (position - mediaOffset).
  * The other setting, "globalMediaOffset", needs nothing here. Above 0 it holds the sound back, and Falcon Player (9 and newer,
@@ -580,19 +988,27 @@ function lh_audio_http(&$ch, $url, $timeout, $key = null, $body = null)
 {
     $ch = $ch ?: curl_init();
     $retry = null;
-    curl_setopt_array($ch, array(
+    $opts = array(
         CURLOPT_URL => $url,
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_CONNECTTIMEOUT => 3,
         CURLOPT_TIMEOUT => $timeout,
         CURLOPT_USERAGENT => 'LightHuntFPP/' . LH_VERSION,
         CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_TCP_NODELAY => true,
         CURLOPT_HTTPHEADER => $body === null ? array() : array('Content-Type: application/json', 'Authorization: Bearer ' . $key),
         CURLOPT_HEADERFUNCTION => function ($c, $line) use (&$retry) {
             if (stripos($line, 'retry-after:') === 0) $retry = (int) trim(substr($line, 12));
             return strlen($line);
         },
-    ) + ($body === null ? array(CURLOPT_HTTPGET => true) : array(CURLOPT_POST => true, CURLOPT_POSTFIELDS => $body)));
+    ) + ($body === null ? array(CURLOPT_HTTPGET => true) : array(CURLOPT_POST => true, CURLOPT_POSTFIELDS => $body));
+    if (defined('CURL_HTTP_VERSION_2TLS')) {
+        $opts[CURLOPT_HTTP_VERSION] = CURL_HTTP_VERSION_2TLS;
+    }
+    if (defined('CURLOPT_TCP_KEEPALIVE')) {
+        $opts[CURLOPT_TCP_KEEPALIVE] = 1;
+    }
+    curl_setopt_array($ch, $opts);
     $began = lh_audio_ms();
     $raw = curl_exec($ch);
     $done = lh_audio_ms();

@@ -36,6 +36,9 @@
   </ul>
   <p>Light Hunt can only choose a song from the playlist that is running. Voting skips shuffled playlists. Turning off voting stops new rounds. The player finishes an intro and song it already queued. It saves the pending vote, player ID, playlist details and a pairing fingerprint locally so a poller restart can resume an intro without repeating an insert.</p>
 
+  <h2 class="h5" id="shoutouts">Shout-outs</h2>
+  <p><strong>Shout-outs, if your show has them:</strong> the plugin downloads each visitor's recording from Light Hunt, plays it once, and deletes it about half an hour later. It tells Light Hunt whether it played. If you tick <strong>Shout-out name</strong> for your matrix sign, Light Hunt also sends the first name, and the plugin drops it when the next song starts. The lights you pick for the glow, and their names, stay on this player. If you pick a singing prop for shout-outs, the plugin tells Light Hunt what kind it is, such as a tree.</p>
+
   <h2 class="h5" id="audio">Phone audio (off unless you turn it on in Show tools)</h2>
   <p>Phone audio lets visitors hear your show on their own phones, in step with the lights. You turn it on once, in Show tools on lightshunt.com, where you accept the terms. No press on this player is needed, and nothing on this player or your home network can start it. Until then the plugin only asks Light Hunt whether it is on, every 15 minutes, or every minute once Light Hunt has opened phone audio for your show, and names the sound file that is playing then. The Phone audio tab appears when it is open for your show. It needs Falcon Player 8 or newer. Once it is on in Show tools:</p>
   <ul>

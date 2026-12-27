@@ -26,8 +26,14 @@
 			},
 			{
 				"to": "lightshunt.com",
-				"what": "Once the player is paired, the plugin sends the sequence and audio file names of the running playlist, or with no show running of tonight's first scheduled playlist, so Light Hunt can list your songs for you. Turn off the switch on the Voting tab and it sends none. Only while voting is also on in Show tools on lightshunt.com does it request ballot status, play the visitors' pick next and report what happened to it. It also sends a Light Hunt command you schedule or wire to a button, with the song's file name for a request. If you pick a singing prop for shout-outs, it sends what kind it is, such as a tree.",
+				"what": "Once the player is paired, the plugin sends the sequence and audio file names of the running playlist, or with no show running of tonight's first scheduled playlist, so Light Hunt can list your songs for you. Turn off the switch on the Voting tab and it sends none. Only while voting is also on in Show tools on lightshunt.com does it request ballot status, play the visitors' pick next and report what happened to it. It also sends a Light Hunt command you schedule or wire to a button, with the song's file name for a request.",
 				"why": "to show visitors a ballot and play the song they pick next",
+				"alwaysOn": false
+			},
+			{
+				"to": "lightshunt.com",
+				"what": "only if your show has shout-outs: whether each downloaded visitor recording played, and if you pick a singing prop for shout-outs, what kind it is (such as a tree). The plugin downloads each recording from Light Hunt, plays it once, and deletes it about half an hour later. If you tick Shout-out name for your matrix sign, Light Hunt also sends the first name, and the plugin drops it when the next song starts. The lights you pick for the glow, and their names, stay on this player.",
+				"why": "to play visitor shout-outs between songs on shows that have them on",
 				"alwaysOn": false
 			},
 			{
@@ -188,7 +194,7 @@
 			}
 		],
 		"sensors": [],
-		"remoteAccess": "When voting is on, the plugin can queue the winning song and its optional intro from the current playlist. If you tick it, the plugin also moves the running show past a song visitors just heard. Anyone with access to the FPP web interface can enable announcements, request a local recording and control a dedicated sign on FPP 10.2. With automatic thanks enabled, a confirmed tip can prompt a local request. Only the player chooses recordings. Matrix QR links identify scans from the sign.",
+		"remoteAccess": "When voting is on, the plugin can queue the winning song and its optional intro from the current playlist. If you tick it, the plugin also moves the running show past a song visitors just heard. If your show has shout-outs, the plugin downloads each visitor's recording from Light Hunt, plays it once between songs, and deletes it about half an hour later. Anyone with access to the FPP web interface can enable announcements, request a local recording and control a dedicated sign on FPP 10.2. With automatic thanks enabled, a confirmed tip can prompt a local request. Only the player chooses recordings. Matrix QR links identify scans from the sign.",
 		"systemChanges": [
 			{
 				"kind": "service",

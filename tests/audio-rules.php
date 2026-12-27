@@ -489,6 +489,111 @@ $page = (string) file_get_contents(__DIR__ . '/../status.php');
 same(array(preg_match('/<button[^>]*class="[^"]*\bd-none\b[^"]*"[^>]*id="lh-tab-audio"/', $page), substr_count($page, "show('lh-tab-audio', !!s.audioTab)")), array(1, 1),
     'the tab starts hidden for every owner, and shows only when Light Hunt says phone audio is open');
 
+// Transport tuning: persistent cURL handle uses HTTP/2 over TLS, TCP_NODELAY, and TCP_KEEPALIVE.
+$audioLib = (string) file_get_contents(__DIR__ . '/../lib/audio.php');
+same(array(
+    substr_count($audioLib, 'CURL_HTTP_VERSION_2TLS') >= 2,
+    substr_count($audioLib, 'CURLOPT_TCP_NODELAY => true') >= 1,
+    substr_count($audioLib, 'CURLOPT_TCP_KEEPALIVE') >= 2,
+), array(true, true, true), 'lh_audio_http enables HTTP/2 TLS, TCP_NODELAY, and TCP_KEEPALIVE');
+
+// 10. Adaptive 2-parameter clock-skew hull tracker (-3,000 ppm over 120 s).
+$baseSrv = 1766600000000.0;
+$shortA = lh_audio_new();
+for ($k = 0; $k < 10; $k++) {
+    $tAsk = 10000.0 + $k * 4000.0;
+    $tAns = $tAsk + 20.0;
+    $tMid = ($tAsk + $tAns) / 2.0;
+    $trueOff = $baseSrv - 0.003 * ($tMid - 10000.0);
+    lh_audio_sample($shortA, $tAsk, $tAns, $tMid + $trueOff, 2.0);
+}
+same($shortA['skewPpm'], 0.0, 'skew tracker: short 36 s session keeps skewPpm=0 (inactive)');
+same($shortA['skewDrift'], LH_AUDIO_DRIFT, 'skew tracker: short session keeps baseline LH_AUDIO_DRIFT');
+
+$driftA = lh_audio_new();
+$t0Sim = 100000.0;
+for ($k = 0; $k <= 15; $k++) {
+    $tAsk = $t0Sim + $k * 4000.0;
+    $tAns = $tAsk + 20.0;
+    $tMid = ($tAsk + $tAns) / 2.0;
+    $trueOff = $baseSrv - 0.003 * ($tMid - $t0Sim);
+    lh_audio_sample($driftA, $tAsk, $tAns, $tMid + $trueOff, 2.0);
+    if ($k === 14) {
+        same($driftA['skewPpm'], 0.0, 'skew tracker: inactive at 56 s (< 60 s span)');
+    }
+}
+same(abs($driftA['skewPpm'] - (-3000.0)) <= 25.0, true, 'skew tracker: locks to -3000 ppm at 60 s span (got ' . round($driftA['skewPpm'], 1) . ')');
+$anchorAt = $driftA['best']['at'];
+// Phase 2 (64..120 s): asymmetric congested 200 ms RTT (+180 out / +20 back) while clock keeps drifting -3,000 ppm.
+for ($k = 16; $k <= 30; $k++) {
+    $tAsk = $t0Sim + $k * 4000.0;
+    $tAns = $tAsk + 200.0;
+    $tSrvLocal = $tAsk + 180.0;
+    $trueOffSrv = $baseSrv - 0.003 * ($tSrvLocal - $t0Sim);
+    lh_audio_sample($driftA, $tAsk, $tAns, $tSrvLocal + $trueOffSrv, 2.0);
+}
+same($driftA['best']['at'], $anchorAt, 'skew tracker: sharp low-RTT anchor is never dropped across 60 s of -3000 ppm drift + congestion');
+$tCheck = $t0Sim + 120200.0;
+$trueOffEnd = $baseSrv - 0.003 * ($tCheck - $t0Sim);
+$offEnd = lh_audio_offset($driftA['samples'], $tCheck, $driftA['best'], $driftA['skewPpm'], $driftA['skewDrift']);
+$actualErr = abs($offEnd['add'] - $trueOffEnd);
+same($actualErr < 10.0, true, 'skew tracker: 120 s -3000 ppm drifting clock stays tightly locked (err ' . round($actualErr, 2) . ' ms)');
+same($offEnd['error'] >= $actualErr, true, 'skew tracker: reported error bound conservatively covers actual error');
+
+// Extreme drift clamps to [-5000, +5000] ppm; step jump resets skew cleanly.
+$clampA = lh_audio_new();
+for ($k = 0; $k <= 16; $k++) {
+    $tAsk = $t0Sim + $k * 4000.0;
+    $tAns = $tAsk + 20.0;
+    $tMid = ($tAsk + $tAns) / 2.0;
+    lh_audio_sample($clampA, $tAsk, $tAns, $tMid + $baseSrv - 0.008 * ($tMid - $t0Sim), 2.0);
+}
+same($clampA['skewPpm'] >= -5000.0 && $clampA['skewPpm'] <= 5000.0, true, 'skew tracker: extreme drift clamps to [-5000, +5000] ppm');
+lh_audio_sample($driftA, $tCheck + 4000.0, $tCheck + 4020.0, $tCheck + 4010.0 + $trueOffEnd + 2000.0, 2.0);
+same($driftA['skewPpm'], 0.0, 'skew tracker: +2000 ms clock step jump resets skewPpm to 0');
+$offJump = lh_audio_offset($driftA['samples'], $tCheck + 4020.0, $driftA['best'], $driftA['skewPpm'], $driftA['skewDrift']);
+same(abs($offJump['add'] - ($trueOffEnd + 2000.0)) < 15.0, true, 'skew tracker: clock step jump immediately tracks new offset');
+
+// 11. Zero-delay FPP next bus (lh_vote_next_write / lh_vote_next_read / lh_audio_read_next).
+$busDir = "$tmp/vote-bus";
+mkdir($busDir, 0700, true);
+$tBus = 1766700000.0;
+lh_write_json('status.json', array('nextMedia' => 'Old.mp3', 'nextClipFirst' => false, 'statusAt' => $tBus), 0644);
+same(lh_audio_read_next($busDir, $tBus + 1.0), array('nextMedia' => 'Old.mp3', 'clipFirst' => false), 'vote-next bus: falls back to status.json when absent');
+same(lh_vote_next_write('Winner.mp3', true, $busDir, $tBus + 0.05), true, 'vote-next bus: atomic write succeeds');
+same(glob("$busDir/*.tmp"), array(), 'vote-next bus: atomic write leaves no leftover .tmp files');
+same(lh_vote_next_read($busDir, $tBus + 0.1), array('nextMedia' => 'Winner.mp3', 'clipFirst' => true, 'at' => $tBus + 0.05), 'vote-next bus: read returns fresh winner + clipFirst');
+same(lh_audio_read_next($busDir, $tBus + 0.1), array('nextMedia' => 'Winner.mp3', 'clipFirst' => true), 'vote-next bus: immediate pickup beats stale status.json');
+same(lh_vote_next_read($busDir, $tBus + 31.0), null, 'vote-next bus: expires after 30 s');
+same(lh_audio_read_next($busDir, $tBus + 31.0), array('nextMedia' => 'Old.mp3', 'clipFirst' => false), 'vote-next bus: expired file falls back cleanly to status.json');
+lh_write_json('status.json', array('nextMedia' => 'Refreshed.mp3', 'nextClipFirst' => false, 'statusAt' => $tBus + 2.0), 0644);
+same(lh_audio_read_next($busDir, $tBus + 2.1), array('nextMedia' => 'Refreshed.mp3', 'clipFirst' => false), 'vote-next bus: newer status.json takes precedence');
+lh_vote_next_write(null, false, $busDir, $tBus + 2.2);
+same(lh_audio_read_next($busDir, $tBus + 2.25), array('nextMedia' => null, 'clipFirst' => false), 'vote-next bus: explicit clear overrides status.json immediately');
+file_put_contents(lh_vote_next_path($busDir), '{not json');
+same(lh_vote_next_read($busDir, $tBus + 2.3), null, 'vote-next bus: corrupt JSON degrades cleanly to null');
+same(lh_vote_next_write('X.mp3', false, "$busDir/missing-dir", $tBus + 2.3), false, 'vote-next bus: missing directory returns false safely');
+same(substr_count((string) file_get_contents(__DIR__ . '/../audio-run.php'), 'lh_audio_read_next()') >= 2, true, 'audio-run.php reads next/clipFirst through lh_audio_read_next()');
+
+// Integration: lh_vote_play() publishes to vote-next bus immediately when queueing a winner.
+$pairCfg = array('key' => 'lhr_bus_test_key_000000000000000000000000000000', 'displayId' => 9, 'pairedAt' => '2026-12-26T00:00:00Z');
+lh_write_json('config.json', $pairCfg);
+$S = lh_new_state();
+$S['vote']['pair'] = lh_handoff_pair($pairCfg);
+$busPlaylist = array('mainPlaylist' => array(
+    array('type' => 'both', 'sequenceName' => 'Now.fseq', 'mediaName' => 'Now.mp3'),
+    array('type' => 'both', 'sequenceName' => 'Picked.fseq', 'mediaName' => 'Picked.mp3'),
+));
+$busFpp = array('status_name' => 'playing', 'current_playlist' => array('playlist' => 'Show', 'index' => '1'), 'repeat_mode' => 1);
+$busIo = array(
+    'playlistRaw' => function () use ($busPlaylist) { return $busPlaylist; },
+    'command' => function () { return true; },
+);
+@unlink(lh_vote_next_path());
+lh_vote_play($S, $busFpp, 'Show', 'round-1', 'Picked.fseq', $busIo, 100);
+$busPublished = lh_vote_next_read();
+same(array($busPublished['nextMedia'] ?? null, $busPublished['clipFirst'] ?? null), array('Picked.mp3', false), 'lh_vote_play publishes winning song to vote-next bus immediately');
+
 if ($failed) {
     echo "$failed of $count phone audio rule checks failed\n";
     exit(1);

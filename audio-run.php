@@ -49,15 +49,36 @@ if ($job === 'songs') {
 }
 
 $local = $remote = null;
+$msSock = getenv('LIGHTHUNT_NO_MULTISYNC') === '1' ? null : lh_multisync_open();
+$msEvent = null;
+$msAt = null;
+$lastFpp = null;
 $io = array(
-    'status' => function () use (&$local) {
+    'status' => function () use (&$local, &$msEvent, &$msAt, &$lastFpp) {
+        $ev = $msEvent;
+        $evAt = $msAt;
+        $msEvent = null;
+        $msAt = null;
         list($a, $b, $r) = lh_audio_http($local, lh_fpp_url() . '/api/fppd/status', 3);
-        return array($a, $b, $r['code'] === 200 ? $r['json'] : null);
+        $fpp = $r['code'] === 200 ? $r['json'] : null;
+        if (is_array($fpp)) {
+            $lastFpp = $fpp;
+        }
+        if ($ev !== null) {
+            $merged = lh_audio_multisync_merge($fpp, $ev, $lastFpp);
+            if ($merged !== null) {
+                if (!is_array($fpp) && $evAt !== null) {
+                    return array($evAt, $evAt, $merged);
+                }
+                return array($a, $b, $merged);
+            }
+        }
+        return array($a, $b, $fpp);
     },
     // ponytail: one request at a time, so a dead connection hides a song change for up to 4 seconds. Nothing could be sent then anyway.
     'post' => function ($key, $json) use (&$remote) { return lh_audio_http($remote, lh_base_url() . '/api/relay/audio/clock', 4, $key, $json); },
-    'next' => function () { return lh_read_json('status.json')['nextMedia'] ?? null; },
-    'clipFirst' => function () { return !empty(lh_read_json('status.json')['nextClipFirst']); },
+    'next' => function () { return lh_audio_read_next()['nextMedia']; },
+    'clipFirst' => function () { return lh_audio_read_next()['clipFirst']; },
     'shift' => __NAMESPACE__ . '\\lh_audio_shift',
 );
 // Behind Falcon Player in line for the processor. A late look only makes one reading worse, and the earliest one counts.
@@ -82,8 +103,28 @@ while (true) {
             $error = $e->getMessage();
         }
     }
-    usleep((int) (1000 * $wait));
+    if ($msSock !== null) {
+        $deadline = lh_audio_ms() + $wait;
+        while (true) {
+            $left = $deadline - lh_audio_ms();
+            if ($left <= 0) {
+                break;
+            }
+            $pkt = lh_multisync_wait($msSock, $left);
+            if ($pkt === null) {
+                break;
+            }
+            if (in_array($pkt['action'], array('start', 'stop', 'sync'), true)) {
+                $msEvent = $pkt;
+                $msAt = lh_audio_ms();
+                break;
+            }
+        }
+    } else {
+        usleep((int) (1000 * $wait));
+    }
 }
+lh_multisync_close($msSock);
 // Ending while phones may be playing: tell them, so they stop now and not after 15 seconds of hearing nothing.
 try {
     lh_audio_bye($state, $io);

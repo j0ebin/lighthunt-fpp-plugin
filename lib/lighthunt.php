@@ -676,6 +676,7 @@ function lh_write_status_if_needed(&$S, $now, $doc, $mono = null)
         return;
     }
     $doc['updatedAt'] = $now;
+    $doc['statusAt'] = microtime(true);
     lh_write_json('status.json', $doc, 0644);
     $S['lastStatusBody'] = $body;
     $S['lastStatusAt'] = $mono;
@@ -1135,11 +1136,15 @@ function lh_vote_forget(&$V)
     } elseif ($V['queued'] !== null) {
         $V['queued'] = array('roundId' => null, 'name' => $V['queued']['name']);
     }
+    $hadNext = $V['chain'] !== null || $V['say'] !== null || $V['queued'] !== null;
     $V['chain'] = null;
     $V['handoff'] = null;
     $V['pair'] = null;
     $V['shout'] = $V['say'] = $V['named'] = null;
     $V['results'] = array();
+    if ($hadNext) {
+        lh_vote_next_write(null, false);
+    }
 }
 
 /** True while a winner's intro or a shout-out is queued, or a song waits behind one. */
@@ -1258,6 +1263,7 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
     }
 
     if ($newSong) {
+        $hadNext = $V['say'] !== null || $V['chain'] !== null || $V['queued'] !== null;
         $V['winnerUntil'] = $V['playedTitle'] = null;
         $here = array(isset($report['name']) ? $report['name'] : null, isset($report['mediaFilename']) ? $report['mediaFilename'] : null);
         $V['shout'] = null; // it was offered for the song before; Light Hunt offers it again
@@ -1313,6 +1319,9 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
         } elseif ($introStarts) {
             $chain['playing'] = true;
             $V['chain'] = $chain;
+        }
+        if ($hadNext || $V['queued'] !== null || $V['chain'] !== null) {
+            lh_vote_next_write(lh_audio_next($V, $report, $S['playlist']), lh_audio_clip_first($V));
         }
     }
     // The intro is playing: queue its song behind it. Tried again each poll while the intro plays if FPP gave no playlist.
@@ -1405,10 +1414,12 @@ function lh_vote_tick(&$S, $fpp, $report, $key, $io, $mono, $online = true, $fol
         lh_log('The intro for the winning song "' . $V['chain']['song'] . '" never started; giving up on it');
         lh_vote_owe($V, $V['chain']['roundId'], 'not_played', $mono);
         $V['chain'] = null;
+        lh_vote_next_write(lh_audio_next($V, $report, $S['playlist']), lh_audio_clip_first($V));
     }
     if ($V['say'] !== null && ($report['state'] === 'off' || $mono - $V['say']['at'] >= LH_VOTE_CHAIN_SECONDS)) {
         lh_shout_owe($V, $V['say']['id'], 'not_played', $mono);
         $V['say'] = null;
+        lh_vote_next_write(lh_audio_next($V, $report, $S['playlist']), lh_audio_clip_first($V));
     }
     // A winner whose intro is queued, or whose song waits behind its intro, is finished even after voting is
     // switched off or paused: visitors already saw their pick announced.
@@ -1533,6 +1544,9 @@ function lh_vote_tick(&$S, $fpp, $report, $key, $io, $mono, $online = true, $fol
             } elseif ($shout !== null) {
                 $none = null;
                 lh_shout_play($V, $fpp, $name, null, $shout, $io, $mono, $none);
+                if ($V['say'] !== null) {
+                    lh_vote_next_write(lh_audio_next($V, $report, $S['playlist']), true);
+                }
             }
             if ($shout !== null) {
                 if ($V['say'] === null) lh_shout_owe($V, $shout['id'], 'not_played', $mono);
@@ -1637,6 +1651,7 @@ function lh_vote_play(&$S, $fpp, $playlistName, $roundId, $winner, $io, $mono, $
         if ($res === 'next' || $res === 'inserted') {
             lh_log('Visitors picked "' . $winner . '"; its intro "' . $intro . '" plays first');
             $V['chain'] = $chain;
+            lh_vote_next_write(lh_audio_next($V, array(), $playlist), lh_audio_clip_first($V));
             return lh_vote_owe($V, $roundId, 'queued', $mono);
         }
         lh_handoff_clear($V);
@@ -1645,6 +1660,7 @@ function lh_vote_play(&$S, $fpp, $playlistName, $roundId, $winner, $io, $mono, $
         $chain = array('roundId' => $roundId, 'song' => $song, 'intro' => $shout['media'], 'at' => $mono, 'playing' => false);
         if (lh_shout_play($V, $fpp, $playlistName, $playlist, $shout, $io, $mono, $chain)) {
             $V['chain'] = $chain;
+            lh_vote_next_write(lh_audio_next($V, array(), $playlist), lh_audio_clip_first($V));
             return lh_vote_owe($V, $roundId, 'queued', $mono);
         }
         lh_handoff_clear($V);
@@ -1658,6 +1674,7 @@ function lh_vote_play(&$S, $fpp, $playlistName, $roundId, $winner, $io, $mono, $
         lh_log('Visitors picked "' . $winner . '"; it plays after this song');
     }
     $V['queued'] = array('roundId' => $roundId, 'name' => $song);
+    lh_vote_next_write(lh_audio_next($V, array(), $playlist), lh_audio_clip_first($V));
     lh_vote_owe($V, $roundId, 'queued', $mono);
 }
 
@@ -1680,6 +1697,7 @@ function lh_vote_chain_song(&$S, $fpp, $playlistName, $io, $mono)
         lh_log('The saved intro no longer matches the show. Skipping the insert.');
         lh_vote_owe($V, $chain['roundId'], 'not_played', $mono);
         $V['chain'] = null;
+        lh_vote_next_write(lh_audio_next($V, array(), $playlist), lh_audio_clip_first($V));
         return;
     }
     $res = lh_shuffled($fpp, $playlist) ? 'shuffled' : lh_vote_enqueue($V, $fpp, $playlistName, $playlist, $chain['song'], $io, $chain);
@@ -1690,6 +1708,7 @@ function lh_vote_chain_song(&$S, $fpp, $playlistName, $io, $mono)
         $V['queued'] = array('roundId' => $chain['roundId'], 'name' => $chain['song'], 'chained' => true);
     }
     $V['chain'] = null;
+    lh_vote_next_write(lh_audio_next($V, array(), $playlist), lh_audio_clip_first($V));
 }
 
 /** Adds a result to send. At most 20 wait; the oldest goes first if Light Hunt stays out of reach. */
