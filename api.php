@@ -55,6 +55,7 @@ function getEndpointslighthuntfppplugin()
         array('method' => 'POST', 'endpoint' => 'unpair', 'callback' => 'lighthuntfpppluginUnpairPost'),
         array('method' => 'POST', 'endpoint' => 'statsonly', 'callback' => 'lighthuntfpppluginStatsOnly'),
         array('method' => 'POST', 'endpoint' => 'voting', 'callback' => 'lighthuntfpppluginVoting'),
+        array('method' => 'GET', 'endpoint' => 'playlists', 'callback' => 'lighthuntfpppluginPlaylists'),
         array('method' => 'GET', 'endpoint' => 'shoutoutlights', 'callback' => 'lighthuntfpppluginShoutoutLights'),
         array('method' => 'POST', 'endpoint' => 'shoutoutlightsset', 'callback' => 'lighthuntfpppluginShoutoutLightsSet'),
         array('method' => 'GET', 'endpoint' => 'shoutoutlayout', 'callback' => 'lighthuntfpppluginShoutoutLayout'),
@@ -106,6 +107,7 @@ function lighthuntfpppluginStatus()
         'votingEnabled' => LightHunt\lh_voting_list(),
         'audioTab' => LightHunt\lh_audio_tab(),
         'skipRepeats' => (lh_read_json('voting.json')['skipRepeats'] ?? false) === true,
+        'voteOnlyPlaylist' => LightHunt\lh_vote_only_playlist(),
         'canSkip' => $fresh ? ($status['canSkip'] ?? null) : null,
         'voting' => $vote,
         'votingSeconds' => in_array($vote, array('vote', 'request'), true) ? min(25, $status['votingUntil'] - $mono) : 0,
@@ -383,7 +385,7 @@ function lighthuntfpppluginVoting()
 }
 
 /**
- * {enabled} or {skipRepeats}. The owner's switch for song voting on this player, on once paired. While it is off the plugin
+ * {enabled}, {skipRepeats} or {voteOnlyPlaylist}. The owner's switch for song voting on this player, on once paired. While it is off the plugin
  * only reads what is playing and sends no song names; on, it follows Show tools and may tell FPP to play the visitors' pick next.
  */
 function lighthuntfpppluginVotingSet($in)
@@ -395,6 +397,20 @@ function lighthuntfpppluginVotingSet($in)
         }
         lh_log($in['skipRepeats'] ? 'A picked song skips its own turn' : 'A picked song plays again on its own turn');
         return array('ok' => true, 'skipRepeats' => $in['skipRepeats']);
+    }
+    if (array_key_exists('voteOnlyPlaylist', $in) && !isset($in['enabled'])) {
+        if (!lh_config()) {
+            return array('ok' => false, 'error' => 'Pair this player with your display first.');
+        }
+        $clean = LightHunt\lh_vote_only_playlist_clean($in['voteOnlyPlaylist']);
+        if ($clean === null) {
+            return array('ok' => false, 'error' => 'That playlist name is not valid.');
+        }
+        if (!lh_write_json('voting.json', array('voteOnlyPlaylist' => $clean) + $saved)) {
+            return array('ok' => false, 'error' => lh_cant_save_message());
+        }
+        lh_log($clean === '' ? 'Vote-only playlist cleared' : 'Vote-only playlist set to "' . $clean . '"');
+        return array('ok' => true, 'voteOnlyPlaylist' => $clean);
     }
     if (!isset($in['enabled']) || !is_bool($in['enabled'])) {
         return array('ok' => false, 'error' => 'enabled must be true or false');
@@ -408,6 +424,23 @@ function lighthuntfpppluginVotingSet($in)
     }
     lh_log($in['enabled'] ? 'Song voting turned on in the plugin page' : 'Song voting turned off in the plugin page');
     return array('ok' => true, 'enabled' => $in['enabled']);
+}
+
+// GET /api/plugin/lighthunt-fpp-plugin/playlists: FPP playlists for the optional vote-only playlist picker.
+function lighthuntfpppluginPlaylists()
+{
+    return json(lighthuntfpppluginPlaylistsData());
+}
+
+/** $fetch is for tests. */
+function lighthuntfpppluginPlaylistsData($fetch = null)
+{
+    $names = call_user_func($fetch ?: 'LightHunt\\lh_fpp_playlists');
+    return array(
+        'ok' => true,
+        'playlists' => is_array($names) ? array_values($names) : array(),
+        'voteOnlyPlaylist' => LightHunt\lh_vote_only_playlist(),
+    );
 }
 
 // GET /api/plugin/lighthunt-fpp-plugin/shoutoutlights: the lights that may glow during a shout-out and the saved faces.

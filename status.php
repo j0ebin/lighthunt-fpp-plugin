@@ -71,6 +71,13 @@
         <label class="form-check-label" for="lh-skip-on">Don't repeat a picked song</label>
         <p class="form-text mt-0 mb-0" id="lh-skip-help">When a song visitors picked comes up again on its own within 30 minutes, the show goes on with the song after it. Your playlist stays as it is.</p>
       </div>
+      <div class="mb-2">
+        <label class="form-label mb-1" for="lh-vote-only">Vote-only playlist (optional)</label>
+        <select class="form-select" id="lh-vote-only" aria-describedby="lh-vote-only-help" style="max-width: 24rem;">
+          <option value="">None</option>
+        </select>
+        <p class="form-text mt-1 mb-0" id="lh-vote-only-help">Songs in this playlist appear on Light Hunt ballots and play right after the current song only when picked. Keep it unscheduled in FPP so these songs stay out of your main rotation.</p>
+      </div>
       <p class="mb-2 d-none" id="lh-command-line">Last command: <span id="lh-command"></span></p>
       <p class="form-text mb-0">
         Your songs appear in <a id="lh-vote-tools" href="https://lightshunt.com/for-owners/show" target="_blank" rel="noopener noreferrer">Show tools on Light Hunt</a>
@@ -305,6 +312,47 @@
   };
   var voteBusy = false;
   var voteExpiry = null;
+  var voteOnlyLists = [];
+  var voteOnlyLoaded = false;
+  var voteOnlyCurrent = '';
+
+  function renderVoteOnly(lists, selected) {
+    var sel = $('lh-vote-only');
+    var val = selected || '';
+    sel.textContent = '';
+    var none = document.createElement('option');
+    none.value = '';
+    none.textContent = 'None';
+    sel.appendChild(none);
+    var seen = {};
+    (lists || []).forEach(function (name) {
+      if (!name || seen[name]) { return; }
+      seen[name] = true;
+      var opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      sel.appendChild(opt);
+    });
+    if (val && !seen[val]) {
+      var saved = document.createElement('option');
+      saved.value = val;
+      saved.textContent = val;
+      sel.appendChild(saved);
+    }
+    sel.value = val;
+  }
+
+  function loadPlaylists() {
+    call('GET', 'playlists').then(function (r) {
+      if (!r || !r.ok) { return; }
+      voteOnlyLists = Array.isArray(r.playlists) ? r.playlists : [];
+      voteOnlyLoaded = true;
+      if (!voteBusy) {
+        voteOnlyCurrent = r.voteOnlyPlaylist || '';
+        renderVoteOnly(voteOnlyLists, voteOnlyCurrent);
+      }
+    }).catch(function () {});
+  }
 
   function showVoteText(text) {
     clearTimeout(voteExpiry);
@@ -321,7 +369,7 @@
     if (statsOn !== !!s.statsOnly) { statsOn = !!s.statsOnly; docLoaded = false; $('lh-doc-report').checked = false; }
     if (!statsBusy) { $('lh-stats-on').checked = statsOn; }
     show('lh-stats-note', statsOn);
-    $('lh-vote-on').disabled = $('lh-sched-on').disabled = $('lh-doc-report').disabled = statsOn;
+    $('lh-vote-on').disabled = $('lh-sched-on').disabled = $('lh-doc-report').disabled = $('lh-vote-only').disabled = statsOn;
     var revoked = s.paired && s.result === 'revoked';
     show('lh-revoked', revoked);
     show('lh-unpaired', (!s.paired || revoked) && !s.pending);
@@ -357,6 +405,12 @@
         $('lh-skip-on').checked = !!s.skipRepeats && s.canSkip !== false;
         $('lh-skip-on').disabled = !s.votingEnabled || s.canSkip === false;
         $('lh-skip-help').textContent = s.canSkip === false ? 'This works on Falcon Player 10.2 and 10.3 only. It is not ready for newer versions yet, so there a picked song plays again when its own turn comes.' : SKIP_HELP;
+        voteOnlyCurrent = s.voteOnlyPlaylist || '';
+        renderVoteOnly(voteOnlyLists, voteOnlyCurrent);
+        $('lh-vote-only').disabled = statsOn || !s.votingEnabled;
+      }
+      if (!voteOnlyLoaded && !$('lh-pane-vote').classList.contains('d-none')) {
+        loadPlaylists();
       }
       var voteText = !s.votingEnabled ? VOTING.off : (!s.pollerRunning || stopped ? 'Not reporting' : VOTING[s.voting] || VOTING.waiting);
       showVoteText(voteText);
@@ -444,6 +498,20 @@
     }).catch(function () {
       fail('Could not save that. Try again.');
       $('lh-skip-on').checked = !on;
+    }).then(function () { voteBusy = false; refresh(); });
+  });
+
+  $('lh-vote-only').addEventListener('change', function () {
+    var next = $('lh-vote-only').value;
+    var prev = voteOnlyCurrent;
+    voteBusy = true;
+    fail('');
+    call('POST', 'voting', { voteOnlyPlaylist: next }).then(function (r) {
+      if (!r.ok) { fail(r.error); renderVoteOnly(voteOnlyLists, prev); }
+      else { voteOnlyCurrent = r.voteOnlyPlaylist || ''; }
+    }).catch(function () {
+      fail('Could not save that. Try again.');
+      renderVoteOnly(voteOnlyLists, prev);
     }).then(function () { voteBusy = false; refresh(); });
   });
 
@@ -658,7 +726,7 @@
       button.tabIndex = active ? 0 : -1;
       show('lh-pane-' + tab, active);
     });
-    if (name === 'vote') { window.lhShoutLights.load(); }
+    if (name === 'vote') { window.lhShoutLights.load(); loadPlaylists(); }
     if (name === 'audio') { window.lhPhoneAudio.load(); }
     if (name === 'matrix') { $('lh-m-refresh').click(); }
     if (name === 'doctor') { window.lhTuneTo.doctor(); }

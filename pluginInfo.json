@@ -6,7 +6,7 @@
 	"homeURL": "https://github.com/j0ebin/lighthunt-fpp-plugin",
 	"srcURL": "https://github.com/j0ebin/lighthunt-fpp-plugin.git",
 	"bugURL": "https://github.com/j0ebin/lighthunt-fpp-plugin/issues",
-	"iconURL": "https://raw.githubusercontent.com/j0ebin/lighthunt-fpp-plugin/main/icon.png",
+	"iconURL": "https://raw.githubusercontent.com/j0ebin/lighthunt-fpp-plugin/beta/icon.png",
 	"allowUpdates": 1,
 	"releaseNotesStyle": "gitHistory",
 	"privacy": {
@@ -26,7 +26,7 @@
 			},
 			{
 				"to": "lightshunt.com",
-				"what": "Once the player is paired, the plugin sends the sequence and audio file names of the running playlist, or with no show running of tonight's first scheduled playlist, so Light Hunt can list your songs for you. Turn off the switch on the Voting tab and it sends none. Only while voting is also on in Show tools on lightshunt.com does it request ballot status, play the visitors' pick next and report what happened to it. It also sends a Light Hunt command you schedule or wire to a button, with the song's file name for a request.",
+				"what": "Once the player is paired, the plugin sends the sequence and audio file names of the running playlist, or with no show running of tonight's first scheduled playlist, plus the songs in your optional vote-only playlist if you pick one, so Light Hunt can list your songs for you. Turn off the switch on the Voting tab and it sends none. Only while voting is also on in Show tools on lightshunt.com does it request ballot status, play the visitors' pick next and report what happened to it. It also sends a Light Hunt command you schedule or wire to a button, with the song's file name for a request.",
 				"why": "to show visitors a ballot and play the song they pick next",
 				"alwaysOn": false
 			},
@@ -62,7 +62,7 @@
 			},
 			{
 				"to": "lightshunt.com",
-				"what": "once paired, a short question to Light Hunt every 15 minutes (every minute once phone audio is open for your show) about whether it is on, with the name of the sound file that is playing then. Only after you accept the terms and turn phone audio on in Show tools on lightshunt.com: the sound files of your scheduled and running playlists with their names, sizes, lengths and fingerprints, sent by the player by itself to Light Hunt's own file storage, and which sound file is playing, the moment it started and which one comes next. Stop sending on the Phone audio tab ends all of it on this player",
+				"what": "once paired, a short question to Light Hunt every 15 minutes (every minute once phone audio is open for your show) about whether it is on, with the name of the sound file that is playing then. Only after you accept the terms and turn phone audio on in Show tools on lightshunt.com: the sound files of your scheduled, running and optional vote-only playlists with their names, sizes, lengths and fingerprints, sent by the player by itself to Light Hunt's own file storage, and which sound file is playing, the moment it started and which one comes next. Stop sending on the Phone audio tab ends all of it on this player",
 				"why": "so visitors at your show can hear it on their phones in step with the lights, once you also turn that on in Show tools",
 				"alwaysOn": false
 			},
@@ -194,7 +194,7 @@
 			}
 		],
 		"sensors": [],
-		"remoteAccess": "When voting is on, the plugin can queue the winning song and its optional intro from the current playlist. If you tick it, the plugin also moves the running show past a song visitors just heard. If your show has shout-outs, the plugin downloads each visitor's recording from Light Hunt, plays it once between songs, and deletes it about half an hour later. Anyone with access to the FPP web interface can enable announcements, request a local recording and control a dedicated sign on FPP 10.2. With automatic thanks enabled, a confirmed tip can prompt a local request. Only the player chooses recordings. Matrix QR links identify scans from the sign.",
+		"remoteAccess": "When voting is on, the plugin can queue the winning song and its optional intro from the current playlist or your optional vote-only playlist. If you tick it, the plugin also moves the running show past a song visitors just heard. If your show has shout-outs, the plugin downloads each visitor's recording from Light Hunt, plays it once between songs, and deletes it about half an hour later. Anyone with access to the FPP web interface can enable announcements, request a local recording and control a dedicated sign on FPP 10.2. With automatic thanks enabled, a confirmed tip can prompt a local request. Only the player chooses recordings. Matrix QR links identify scans from the sign.",
 		"systemChanges": [
 			{
 				"kind": "service",
@@ -229,7 +229,7 @@
 		{
 			"minFPPVersion": "10.0",
 			"maxFPPVersion": "0",
-			"branch": "main",
+			"branch": "beta",
 			"sha": ""
 		}
 	]
