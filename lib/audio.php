@@ -752,11 +752,17 @@ function lh_audio_next($V, $report, $playlist)
 {
     $chain = $V['chain'];
     $name = $V['queued']['name'] ?? null;
+    $media = $V['queued']['media'] ?? null;
     if ($chain !== null) {
-        $name = empty($chain['playing']) && strpos($chain['intro'], LH_SHOUT_PREFIX) !== 0 ? $chain['intro'] : $chain['song'];
+        $forIntro = empty($chain['playing']) && strpos($chain['intro'], LH_SHOUT_PREFIX) !== 0;
+        $name = $forIntro ? $chain['intro'] : $chain['song'];
+        $media = $forIntro ? ($chain['introMedia'] ?? null) : ($chain['songMedia'] ?? null);
     }
     if ($name === null) {
         return $report['upNext'][0]['mediaFilename'] ?? null;
+    }
+    if (is_string($media) && $media !== '') {
+        return lh_clip($media);
     }
     foreach ((array) ($playlist['mainPlaylist'] ?? array()) as $entry) {
         $row = lh_vote_row($entry);
@@ -1020,21 +1026,39 @@ function lh_audio_http(&$ch, $url, $timeout, $key = null, $body = null)
 /* ---------- The songs ---------- */
 
 /**
- * The sound files of this show: every playlist in Falcon Player's schedule that is switched on, and the one that plays now.
- * 'skipped' are the ones a phone can't get, with the reason in the owner's words.
+ * The playlist names whose sound files phone audio scans: enabled scheduled playlists, the one playing now,
+ * and the optional vote-only playlist when configured. Pure.
  */
-function lh_audio_show()
+function lh_audio_show_playlists($schedule, $fpp, $voteOnly = '')
 {
     $lists = array();
-    foreach (lh_fpp_schedule_read() ?: array() as $entry) {
+    foreach (is_array($schedule) ? $schedule : array() as $entry) {
         $name = trim((string) ($entry['playlist'] ?? ''));
         if (!empty($entry['enabled']) && $name !== '' && empty($entry['sequence'])) $lists[$name] = true;
     }
-    $now = trim((string) ((lh_fpp_status() ?: array())['current_playlist']['playlist'] ?? ''));
+    $now = trim((string) (is_array($fpp) ? ($fpp['current_playlist']['playlist'] ?? '') : ''));
     if ($now !== '' && strpos($now, LH_SHOUT_PREFIX) !== 0) $lists[$now] = true; // a shout-out's own playlist has no songs
+    $vo = is_string($voteOnly) ? lh_vote_only_playlist_clean($voteOnly) : null;
+    if ($vo !== null && $vo !== '') $lists[$vo] = true;
+    return array_map('strval', array_keys($lists));
+}
+
+/**
+ * The sound files of this show: every playlist in Falcon Player's schedule that is switched on, the one that plays now,
+ * and the optional vote-only playlist. 'skipped' are the ones a phone can't get, with the reason in the owner's words.
+ * $io is for tests.
+ */
+function lh_audio_show($io = null)
+{
+    $schedule = is_array($io) && isset($io['schedule']) ? call_user_func($io['schedule']) : lh_fpp_schedule_read();
+    $status = is_array($io) && isset($io['status']) ? call_user_func($io['status']) : lh_fpp_status();
+    $voteOnly = is_array($io) && array_key_exists('voteOnly', $io) ? $io['voteOnly'] : lh_vote_only_playlist();
+    $lists = lh_audio_show_playlists($schedule, $status, $voteOnly);
     $read = array();
-    foreach (array_keys($lists) as $list) {
-        $read[$list] = lh_http('GET', lh_fpp_url() . '/api/playlist/' . rawurlencode((string) $list) . '?mergeSubs=1', array(), null, 5);
+    foreach ($lists as $list) {
+        $read[$list] = is_array($io) && isset($io['playlist'])
+            ? call_user_func($io['playlist'], $list)
+            : lh_http('GET', lh_fpp_url() . '/api/playlist/' . rawurlencode((string) $list) . '?mergeSubs=1', array(), null, 5);
     }
     return lh_audio_songs_of($read);
 }

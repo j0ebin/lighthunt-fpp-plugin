@@ -478,6 +478,58 @@ function lh_fpp_playlist($name, $merge = true)
 }
 
 /**
+ * Sanitizes a vote-only playlist name: '' for none, trimmed non-empty string if safe, or null if invalid.
+ * Rejects control characters, path separators, traversal segments, and Light Hunt's own internal playlists. Pure.
+ */
+function lh_vote_only_playlist_clean($name)
+{
+    if (!is_string($name)) {
+        return null;
+    }
+    $s = trim($name);
+    if ($s === '') {
+        return '';
+    }
+    if (strlen($s) > 200 || preg_match('/[\x00-\x1F\x7F]/', $s) === 1
+        || strpos($s, '/') !== false || strpos($s, '\\') !== false || strpos($s, '..') !== false || $s === '.') {
+        return null;
+    }
+    if (strpos($s, LH_SHOUT_PREFIX) === 0 || $s === LH_SKIP_LIST) {
+        return null;
+    }
+    return $s;
+}
+
+/** The optional vote-only playlist name from voting.json, or '' when none is set. */
+function lh_vote_only_playlist()
+{
+    $raw = lh_read_json('voting.json')['voteOnlyPlaylist'] ?? '';
+    $clean = lh_vote_only_playlist_clean($raw);
+    return $clean !== null ? $clean : '';
+}
+
+/** FPP's playlist names from /api/playlists, sanitized and sorted. Empty array when FPP cannot answer. */
+function lh_fpp_playlists($http = null)
+{
+    $r = $http !== null
+        ? call_user_func($http, 'GET', lh_fpp_url() . '/api/playlists')
+        : lh_http('GET', lh_fpp_url() . '/api/playlists', array(), null, 3);
+    if (!is_array($r) || (int) ($r['code'] ?? 0) !== 200 || !is_array($r['json'] ?? null)) {
+        return array();
+    }
+    $names = array();
+    foreach ($r['json'] as $entry) {
+        $clean = lh_vote_only_playlist_clean($entry);
+        if ($clean !== null && $clean !== '') {
+            $names[$clean] = true;
+        }
+    }
+    $list = array_map('strval', array_keys($names));
+    sort($list, SORT_NATURAL | SORT_FLAG_CASE);
+    return $list;
+}
+
+/**
  * Plays entry $position (1-based, counted across lead-in, main and lead-out), or $position to $last, of $playlist once, after the
  * current item finishes, then FPP goes back to where it was. FPP's "Insert Playlist After Current" command,
  * the same on FPP 8, 9 and 10. It never cuts off what is playing. False only when FPP refused it. No answer
@@ -1111,9 +1163,10 @@ function lh_vote_state()
 {
     return array(
         'winnerTitle' => null, 'sig' => null, 'played' => null, 'instance' => null,
-        'catalogFor' => null, 'catalogAt' => 0, 'catalogTry' => 0, 'catalogCount' => null,
+        'catalogFor' => null, 'catalogAt' => 0, 'catalogTry' => 0, 'catalogCount' => null, 'catalogOverride' => null,
         'roundId' => null, 'openDone' => false, 'openTry' => 0, 'claimed' => false,
-        'queued' => null, 'inserted' => false, 'inWinner' => false, 'showPos' => null, 'showRepeat' => 0, 'dropSeen' => false,
+        'queued' => null, 'inserted' => false, 'insertedPlaylist' => null, 'inWinner' => false,
+        'showPos' => null, 'showRepeat' => 0, 'showPlaylist' => null, 'winnerPlaylist' => null, 'dropSeen' => false,
         'openLen' => null, 'shortSeen' => false, // the length this round opened with, until a later poll bears it out
         // A winner with an intro. The handoff records the last insert across poller restarts.
         'chain' => null, 'handoff' => null, 'pair' => null,
@@ -1170,21 +1223,27 @@ function lh_vote_row($e)
 }
 
 /** The songs of a playlist's main section, once each, for Light Hunt's ballot list. Pure. */
-function lh_vote_catalog_items($playlist)
+function lh_vote_catalog_items($playlist, $source = null, $max = LH_VOTE_MAX_ITEMS)
 {
     $main = is_array($playlist) && isset($playlist['mainPlaylist']) && is_array($playlist['mainPlaylist']) ? $playlist['mainPlaylist'] : array();
     $items = array();
     $seen = array();
     foreach ($main as $e) {
+        if (count($items) >= $max) {
+            break;
+        }
+        if (is_array($e) && isset($e['enabled']) && !$e['enabled']) {
+            continue;
+        }
         $row = lh_vote_row($e);
         if ($row === null || isset($seen[$row['name']])) {
             continue;
         }
         $seen[$row['name']] = true;
-        $items[] = $row;
-        if (count($items) >= LH_VOTE_MAX_ITEMS) {
-            break;
+        if ($source !== null) {
+            $row['source'] = $source;
         }
+        $items[] = $row;
     }
     return $items;
 }
@@ -1197,12 +1256,43 @@ function lh_vote_position($playlist, $name)
     }
     $lead = isset($playlist['leadIn']) && is_array($playlist['leadIn']) ? count($playlist['leadIn']) : 0;
     foreach (array_values($playlist['mainPlaylist']) as $i => $e) {
+        if (is_array($e) && isset($e['enabled']) && !$e['enabled']) {
+            continue;
+        }
         $row = lh_vote_row($e);
         if ($row !== null && $row['name'] === trim((string) $name)) {
             return $lead + $i + 1;
         }
     }
     return null;
+}
+
+/** The audio file of song $name in $playlist's main section, or null. Pure. */
+function lh_vote_media($playlist, $name)
+{
+    if (!is_array($playlist) || !isset($playlist['mainPlaylist']) || !is_array($playlist['mainPlaylist'])) {
+        return null;
+    }
+    foreach ($playlist['mainPlaylist'] as $e) {
+        if (is_array($e) && isset($e['enabled']) && !$e['enabled']) {
+            continue;
+        }
+        $row = lh_vote_row($e);
+        if ($row !== null && $row['name'] === trim((string) $name)) {
+            return $row['media'] === null ? null : lh_clip($row['media']);
+        }
+    }
+    return null;
+}
+
+/** The main show playlist name, even while an inserted song from the vote-only playlist is playing. Pure. */
+function lh_vote_show_name($V, $report)
+{
+    $name = isset($report['showName']) ? $report['showName'] : null;
+    if ($name !== null && !empty($V['inWinner']) && !empty($V['showPlaylist']) && !empty($V['winnerPlaylist']) && $name === $V['winnerPlaylist']) {
+        return $V['showPlaylist'];
+    }
+    return $name;
 }
 
 /** The position FPP plays after the current one on its own, or null at the end. Pure. */
@@ -1278,13 +1368,17 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
         // Was the intro an inserted item (FPP shows it as row 1 of 1)? Read before the reset below. A restart of
         // an intro whose song is still waiting to be queued keeps what the first start worked out.
         $introInserted = $chain !== null && !empty($chain['playing']) ? $V['inWinner'] : $V['inserted'];
+        $introInsertedPlaylist = $chain !== null && !empty($chain['playing']) ? ($V['winnerPlaylist'] ?? null) : ($V['insertedPlaylist'] ?? null);
+        $queuedInsertedPlaylist = $V['insertedPlaylist'] ?? null;
         $V['inWinner'] = false;
+        $V['winnerPlaylist'] = null;
         if ($V['queued'] !== null) {
             // The first song after a queued winner is the winner, or the show went another way.
             $won = in_array($V['queued']['name'], $here, true);
             if ($won && $V['queued']['roundId'] !== null) lh_winner_started($V, $mono);
             lh_vote_owe($V, $V['queued']['roundId'], $won ? 'played' : 'not_played', $mono);
             $V['inWinner'] = $won && $V['inserted'];
+            $V['winnerPlaylist'] = $V['inWinner'] ? $queuedInsertedPlaylist : null;
             $V['queued'] = null;
         }
         $introStarts = false;
@@ -1292,18 +1386,23 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
             if (in_array($chain['intro'], $here, true) || ($clip && isset($chain['songInserted']))) {
                 $introStarts = true;
                 $V['inWinner'] = $introInserted;
+                $V['winnerPlaylist'] = $introInserted ? $introInsertedPlaylist : null;
             } else {
                 // The song itself, or anything else: the chain is over. Only the song counts as played.
                 $won = in_array($chain['song'], $here, true);
                 if ($won && $chain['roundId'] !== null) lh_winner_started($V, $mono);
                 lh_vote_owe($V, $chain['roundId'], $won ? 'played' : 'not_played', $mono);
                 $V['inWinner'] = $won && !empty($chain['songInserted']); // FPP skipped a bad clip and went on to the song behind it
+                $V['winnerPlaylist'] = $V['inWinner'] ? ($chain['playlist'] ?? null) : null;
             }
         }
         if (!$V['inWinner']) {
             $V['showPos'] = null; // back on the show's own songs
+            $V['showPlaylist'] = null;
+            $V['winnerPlaylist'] = null;
         }
         $V['inserted'] = false;
+        $V['insertedPlaylist'] = null;
         $V['instance'] = 'fpp-' . bin2hex(random_bytes(8));
         $V['roundId'] = null;
         $V['openDone'] = false;
@@ -1314,8 +1413,10 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
         }
         if ($introStarts && isset($chain['songInserted'])) {
             // A shout-out: FPP already holds the song behind it.
-            $V['queued'] = array('roundId' => $chain['roundId'], 'name' => $chain['song'], 'chained' => true);
+            $V['queued'] = array('roundId' => $chain['roundId'], 'name' => $chain['song'], 'chained' => true)
+                + (isset($chain['songMedia']) ? array('media' => $chain['songMedia']) : array());
             $V['inserted'] = $chain['songInserted'];
+            $V['insertedPlaylist'] = $chain['songInserted'] ? ($chain['playlist'] ?? null) : null;
         } elseif ($introStarts) {
             $chain['playing'] = true;
             $V['chain'] = $chain;
@@ -1326,7 +1427,7 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
     }
     // The intro is playing: queue its song behind it. Tried again each poll while the intro plays if FPP gave no playlist.
     if ($playing && $V['chain'] !== null && !empty($V['chain']['playing'])) {
-        lh_vote_chain_song($S, $fpp, isset($report['showName']) ? $report['showName'] : null, $io, $mono);
+        lh_vote_chain_song($S, $fpp, lh_vote_show_name($V, $report), $io, $mono);
     }
 }
 
@@ -1341,7 +1442,7 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
 function lh_vote_catalog(&$S, $fpp, $report, $key, $io, $mono)
 {
     $V = &$S['vote'];
-    $name = isset($report['showName']) ? $report['showName'] : null;
+    $name = lh_vote_show_name($V, $report);
     if ($mono < $V['catalogTry'] || $mono < $V['nextTry']) {
         return;
     }
@@ -1359,36 +1460,62 @@ function lh_vote_catalog(&$S, $fpp, $report, $key, $io, $mono)
     } elseif (lh_shuffled($fpp, $S['playlistName'] === $name ? $S['playlist'] : null)) {
         return;
     }
-    if ($V['catalogFor'] !== $name || $mono - $V['catalogAt'] >= LH_VOTE_CATALOG_SECONDS) {
+    $overrideName = lh_vote_only_playlist();
+    $wantOverride = $overrideName !== '' && $overrideName !== $name ? $overrideName : '';
+    if ($V['catalogFor'] !== $name || ($V['catalogOverride'] ?? null) !== $wantOverride || $mono - $V['catalogAt'] >= LH_VOTE_CATALOG_SECONDS) {
         $doc = call_user_func($io['playlistRaw'], $name);
         if ($idle && lh_shuffled(null, $doc)) {
             return; // asked again in a minute, in case the owner switches shuffle off
         }
-        $items = lh_vote_catalog_items($doc);
+        $mainItems = lh_vote_catalog_items($doc, 'main');
         // A playlist without a single sound file (static lights before the show) leaves the show's list alone: for those
         // hours Show tools would call every song missing, and visitors would see one "song" to ask for. Only when the list
         // on file came from another playlist, one with sound: a show that has none at all, its sound on another player, still
         // votes, and so does a show whose own playlist lost its sound files.
-        $sound = (bool) array_filter(array_column($items, 'media'));
+        $sound = (bool) array_filter(array_column($mainItems, 'media'));
         $from = trim((string) @file_get_contents(lh_file('songs-sound')));
         // Three or more different sequences are a show, sound files or not: an owner who moves to a show without any must
         // not sit there with no ballots. A static look has one or two.
-        if (!$items || (!$sound && count($items) < 3 && $from !== '' && $from !== (string) $name)) {
+        if (!$mainItems || (!$sound && count($mainItems) < 3 && $from !== '' && $from !== (string) $name)) {
             $V['catalogTry'] = $mono + 60;
-            if ($items && ($V['silentFor'] ?? null) !== $name) {
+            if ($mainItems && ($V['silentFor'] ?? null) !== $name) {
                 $V['silentFor'] = $name;
                 lh_log('Playlist "' . $name . '" has no sound files, so the song list of "' . $from . '" stays as it is and no ballot opens');
             }
         } else {
-            $r = call_user_func($io['vote'], '/api/relay/vote/catalog', array('items' => $items), $key);
+            $items = $mainItems;
+            $overridesComplete = true;
+            $overrideFailed = false;
+            if ($wantOverride !== '') {
+                $overrideDoc = call_user_func($io['playlistRaw'], $wantOverride);
+                if (!is_array($overrideDoc)) {
+                    // Fetch failed: leave overridesComplete false so existing vote-only songs are not wiped on a transient error.
+                    $overridesComplete = false;
+                    $overrideFailed = true;
+                } else {
+                    $allOverrides = lh_vote_catalog_items($overrideDoc, 'override');
+                    $room = max(0, LH_VOTE_MAX_ITEMS - count($items));
+                    if (count($allOverrides) > $room) {
+                        $overridesComplete = false;
+                    }
+                    $items = array_merge($items, array_slice($allOverrides, 0, $room));
+                }
+            }
+            $r = call_user_func($io['vote'], '/api/relay/vote/catalog', array('items' => $items, 'overridesComplete' => $overridesComplete), $key);
             if ($r['code'] === 200) {
-                if ($V['catalogFor'] !== $name) {
-                    lh_log('Sent ' . count($items) . ' songs from playlist "' . $name . '" for song voting');
+                if ($V['catalogFor'] !== $name || ($V['catalogOverride'] ?? null) !== ($overrideFailed ? null : $wantOverride)) {
+                    $extra = $wantOverride !== '' && !$overrideFailed
+                        ? ' plus ' . (count($items) - count($mainItems)) . ' vote-only songs from "' . $wantOverride . '"' : '';
+                    lh_log('Sent ' . count($mainItems) . ' songs from playlist "' . $name . '"' . $extra . ' for song voting');
                 }
                 $V['catalogFor'] = $name;
                 $V['catalogAt'] = $mono;
                 $V['catalogCount'] = count($items);
-                lh_write_json('songs.json', array_column($items, 'name'), 0644); // the list a button's command offers
+                $V['catalogOverride'] = $overrideFailed ? null : $wantOverride;
+                if ($overrideFailed) {
+                    $V['catalogTry'] = $mono + 60;
+                }
+                lh_write_json('songs.json', array_values(array_unique(array_column($items, 'name'))), 0644); // the list a button's command offers
                 $sound ? @file_put_contents(lh_file('songs-sound'), (string) $name) : @unlink(lh_file('songs-sound')); // which playlist with sound the list came from
             } elseif ($r['code'] === 429) {
                 $V['catalogTry'] = $mono + lh_retry_after(isset($r['retryAfter']) ? $r['retryAfter'] : 0);
@@ -1444,7 +1571,7 @@ function lh_vote_tick(&$S, $fpp, $report, $key, $io, $mono, $online = true, $fol
     $playing = $report['state'] === 'playing';
     $played = lh_seconds(isset($fpp['seconds_played']) ? $fpp['seconds_played'] : null);
     $left = lh_seconds(isset($fpp['seconds_remaining']) ? $fpp['seconds_remaining'] : null);
-    $name = isset($report['showName']) ? $report['showName'] : null;
+    $name = lh_vote_show_name($V, $report);
     if (!$enabled) {
         $V['roundId'] = null;
         return $off;
@@ -1567,7 +1694,7 @@ function lh_vote_tick(&$S, $fpp, $report, $key, $io, $mono, $online = true, $fol
  * the first item went in (showPos), so "next anyway" is read from that row, with the show's own repeat setting:
  * FPP says repeat is off while an inserted item plays. Never cuts the current item off.
  */
-function lh_vote_enqueue(&$V, $fpp, $playlistName, $playlist, $name, $io, $chain = null)
+function lh_vote_enqueue(&$V, $fpp, $playlistName, $playlist, $name, $io, $chain = null, $isOverride = false)
 {
     $position = lh_vote_position($playlist, $name);
     if ($position === null) {
@@ -1579,7 +1706,8 @@ function lh_vote_enqueue(&$V, $fpp, $playlistName, $playlist, $name, $io, $chain
     if (!$cfg || ($V['pair'] ?? null) !== lh_handoff_pair($cfg)) {
         return 'rejected';
     }
-    $next = lh_vote_next_position($show, $playlist) === $position;
+    // A vote-only playlist is not the running show, so its songs are never already up next in the main rotation.
+    $next = !$isOverride && lh_vote_next_position($show, $playlist) === $position;
     if ($chain !== null && !lh_handoff_intent($V, $fpp, $playlistName, $playlist, $chain,
         $chain['playing'] ? 'song' : 'intro', !$next, $show['current_playlist']['index'], $show['repeat_mode'])) {
         return 'rejected';
@@ -1617,16 +1745,22 @@ function lh_vote_insert(&$V, $fpp, $io, $playlistName, $position, $last = null)
         return false;
     }
     $V['inserted'] = true;
+    $V['insertedPlaylist'] = $playlistName;
     if (!$V['inWinner']) {
         // The show's row when the FIRST item went in; a second insert keeps it.
         $V['showPos'] = isset($fpp['current_playlist']['index']) ? (int) $fpp['current_playlist']['index'] : 0;
         $V['showRepeat'] = isset($fpp['repeat_mode']) ? $fpp['repeat_mode'] : 0;
+        $curPl = isset($fpp['current_playlist']['playlist']) ? trim((string) $fpp['current_playlist']['playlist']) : '';
+        if ($curPl !== '') {
+            $V['showPlaylist'] = $curPl;
+        }
     }
     return true;
 }
 
 /**
  * Queues the winner to play after the current song, unless FPP plays it next anyway. Never cuts the current song off.
+ * Checks the running playlist first, then the optional vote-only playlist when configured.
  * With an $intro (the short sequence that sits before the song), the intro is queued instead and the song is
  * queued once the intro starts (lh_vote_chain_song). If the intro is not in the playlist or FPP refuses it, the
  * song plays alone, as without an intro. A $shout (a visitor's shout-out) goes in with a winner that has no intro.
@@ -1640,32 +1774,105 @@ function lh_vote_play(&$S, $fpp, $playlistName, $roundId, $winner, $io, $mono, $
         lh_log('Not playing the winning song "' . $winner . '": playlist "' . $playlistName . '" is shuffled now');
         return;
     }
-    if (lh_vote_position($playlist, $winner) === null) {
-        lh_log('The winning song "' . $winner . '" is not in playlist "' . $playlistName . '" any more');
-        return lh_vote_owe($V, $roundId, 'missing', $mono);
-    }
     $song = trim((string) $winner);
+    $songPlaylistName = $playlistName;
+    $songPlaylist = $playlist;
+    $songIsOverride = false;
+    $overrideName = lh_vote_only_playlist();
+    $overrideLoaded = false;
+    $overridePlaylist = null;
+    $loadOverride = function () use (&$overrideLoaded, &$overridePlaylist, $overrideName, $playlistName, $io) {
+        if ($overrideLoaded) {
+            return $overridePlaylist;
+        }
+        $overrideLoaded = true;
+        if ($overrideName === '' || $overrideName === $playlistName) {
+            return null;
+        }
+        $doc = call_user_func($io['playlistRaw'], $overrideName);
+        $overridePlaylist = is_array($doc) ? $doc : null;
+        return $overridePlaylist;
+    };
+    if (lh_vote_position($playlist, $song) === null) {
+        $ov = $loadOverride();
+        if ($ov !== null && lh_vote_position($ov, $song) !== null) {
+            $songPlaylistName = $overrideName;
+            $songPlaylist = $ov;
+            $songIsOverride = true;
+        } else {
+            lh_log('The winning song "' . $winner . '" is not in playlist "' . $playlistName . '"'
+                . ($overrideName !== '' && $overrideName !== $playlistName ? ' or "' . $overrideName . '"' : '') . ' any more');
+            return lh_vote_owe($V, $roundId, 'missing', $mono);
+        }
+    }
+    $songMedia = lh_vote_media($songPlaylist, $song);
     if ($intro !== null && trim((string) $intro) !== $song) {
-        $chain = array('roundId' => $roundId, 'song' => $song, 'intro' => trim((string) $intro), 'at' => $mono, 'playing' => false);
-        $res = lh_vote_enqueue($V, $fpp, $playlistName, $playlist, $intro, $io, $chain);
+        $introName = trim((string) $intro);
+        $introPlaylistName = $playlistName;
+        $introPlaylist = $playlist;
+        $introIsOverride = false;
+        if (lh_vote_position($playlist, $introName) === null) {
+            $ov = $loadOverride();
+            if ($ov !== null && lh_vote_position($ov, $introName) !== null) {
+                $introPlaylistName = $overrideName;
+                $introPlaylist = $ov;
+                $introIsOverride = true;
+            }
+        }
+        $introMedia = lh_vote_media($introPlaylist, $introName);
+        $chain = array(
+            'roundId' => $roundId,
+            'song' => $song,
+            'intro' => $introName,
+            'at' => $mono,
+            'playing' => false,
+            'playlist' => $songPlaylistName,
+            'override' => $songIsOverride,
+            'songMedia' => $songMedia,
+            'introMedia' => $introMedia,
+        );
+        $handoffChain = ($introIsOverride || $songIsOverride) ? null : $chain;
+        if ($handoffChain === null) {
+            lh_handoff_clear($V);
+        }
+        $res = lh_vote_enqueue($V, $fpp, $introPlaylistName, $introPlaylist, $introName, $io, $handoffChain, $introIsOverride);
         if ($res === 'next' || $res === 'inserted') {
             lh_log('Visitors picked "' . $winner . '"; its intro "' . $intro . '" plays first');
             $V['chain'] = $chain;
-            lh_vote_next_write(lh_audio_next($V, array(), $playlist), lh_audio_clip_first($V));
+            lh_vote_next_write(lh_audio_next($V, array(), $introPlaylist), lh_audio_clip_first($V));
             return lh_vote_owe($V, $roundId, 'queued', $mono);
         }
         lh_handoff_clear($V);
         lh_log('The intro "' . $intro . '" for "' . $winner . '" ' . ($res === 'missing' ? 'is not in the playlist' : 'was refused by Falcon Player') . '; playing the song alone');
     } elseif ($shout !== null) {
-        $chain = array('roundId' => $roundId, 'song' => $song, 'intro' => $shout['media'], 'at' => $mono, 'playing' => false);
-        if (lh_shout_play($V, $fpp, $playlistName, $playlist, $shout, $io, $mono, $chain)) {
+        $chain = array(
+            'roundId' => $roundId,
+            'song' => $song,
+            'intro' => $shout['media'],
+            'at' => $mono,
+            'playing' => false,
+            'playlist' => $songPlaylistName,
+            'override' => $songIsOverride,
+            'songMedia' => $songMedia,
+        );
+        $shoutPlaylist = $songPlaylist;
+        if ($songIsOverride) {
+            // A vote-only song is never "already next" in the running show: pad leadIn on a local copy if row numbers coincide.
+            $resume = lh_vote_resume($V, $fpp);
+            for ($pad = 0; $pad < 2 && lh_vote_next_position($resume, $shoutPlaylist) === lh_vote_position($shoutPlaylist, $song); $pad++) {
+                $leadIn = isset($shoutPlaylist['leadIn']) && is_array($shoutPlaylist['leadIn']) ? $shoutPlaylist['leadIn'] : array();
+                array_unshift($leadIn, array('type' => 'pause', 'enabled' => 1));
+                $shoutPlaylist['leadIn'] = $leadIn;
+            }
+        }
+        if (lh_shout_play($V, $fpp, $playlistName, $shoutPlaylist, $shout, $io, $mono, $chain)) {
             $V['chain'] = $chain;
-            lh_vote_next_write(lh_audio_next($V, array(), $playlist), lh_audio_clip_first($V));
+            lh_vote_next_write(lh_audio_next($V, array(), $songPlaylist), lh_audio_clip_first($V));
             return lh_vote_owe($V, $roundId, 'queued', $mono);
         }
         lh_handoff_clear($V);
     }
-    $res = lh_vote_enqueue($V, $fpp, $playlistName, $playlist, $song, $io);
+    $res = lh_vote_enqueue($V, $fpp, $songPlaylistName, $songPlaylist, $song, $io, null, $songIsOverride);
     if ($res === 'rejected') {
         lh_log('Falcon Player did not accept the winning song "' . $winner . '"');
         return lh_vote_owe($V, $roundId, 'rejected', $mono);
@@ -1673,8 +1880,8 @@ function lh_vote_play(&$S, $fpp, $playlistName, $roundId, $winner, $io, $mono, $
     if ($res === 'inserted') {
         lh_log('Visitors picked "' . $winner . '"; it plays after this song');
     }
-    $V['queued'] = array('roundId' => $roundId, 'name' => $song);
-    lh_vote_next_write(lh_audio_next($V, array(), $playlist), lh_audio_clip_first($V));
+    $V['queued'] = array('roundId' => $roundId, 'name' => $song, 'media' => $songMedia);
+    lh_vote_next_write(lh_audio_next($V, array(), $songPlaylist), lh_audio_clip_first($V));
     lh_vote_owe($V, $roundId, 'queued', $mono);
 }
 
@@ -1689,23 +1896,27 @@ function lh_vote_chain_song(&$S, $fpp, $playlistName, $io, $mono)
 {
     $V = &$S['vote'];
     $chain = $V['chain'];
-    $playlist = $playlistName === null ? null : call_user_func($io['playlistRaw'], $playlistName);
+    $targetName = !empty($chain['playlist']) ? $chain['playlist'] : $playlistName;
+    $targetIsOverride = !empty($chain['override']);
+    $playlist = $targetName === null ? null : call_user_func($io['playlistRaw'], $targetName);
     if ($playlist === null) {
         return;
     }
-    if (!empty($chain['restored']) && !lh_handoff_matches($V['handoff'], $fpp, $playlistName, $playlist, $mono)) {
+    if (!empty($chain['restored']) && !lh_handoff_matches($V['handoff'], $fpp, $targetName, $playlist, $mono)) {
         lh_log('The saved intro no longer matches the show. Skipping the insert.');
         lh_vote_owe($V, $chain['roundId'], 'not_played', $mono);
         $V['chain'] = null;
         lh_vote_next_write(lh_audio_next($V, array(), $playlist), lh_audio_clip_first($V));
         return;
     }
-    $res = lh_shuffled($fpp, $playlist) ? 'shuffled' : lh_vote_enqueue($V, $fpp, $playlistName, $playlist, $chain['song'], $io, $chain);
+    $showPlaylist = $playlistName !== null && $S['playlistName'] === $playlistName ? $S['playlist'] : null;
+    $shuffled = $targetIsOverride ? lh_shuffled($fpp, $showPlaylist) : lh_shuffled($fpp, $playlist);
+    $res = $shuffled ? 'shuffled' : lh_vote_enqueue($V, $fpp, $targetName, $playlist, $chain['song'], $io, $targetIsOverride ? null : $chain, $targetIsOverride);
     if ($res === 'shuffled' || $res === 'missing' || $res === 'rejected') {
         lh_log('Not playing the winning song "' . $chain['song'] . '" after its intro (' . $res . ')');
         lh_vote_owe($V, $chain['roundId'], 'not_played', $mono);
     } else {
-        $V['queued'] = array('roundId' => $chain['roundId'], 'name' => $chain['song'], 'chained' => true);
+        $V['queued'] = array('roundId' => $chain['roundId'], 'name' => $chain['song'], 'chained' => true, 'media' => $chain['songMedia'] ?? lh_vote_media($playlist, $chain['song']));
     }
     $V['chain'] = null;
     lh_vote_next_write(lh_audio_next($V, array(), $playlist), lh_audio_clip_first($V));
