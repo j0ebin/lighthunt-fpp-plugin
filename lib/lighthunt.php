@@ -18,7 +18,7 @@ require_once __DIR__ . '/commands.php';
 require_once __DIR__ . '/skip.php';
 
 const LH_REPO = 'lighthunt-fpp-plugin';
-const LH_VERSION = '1.3.0-beta.1';
+const LH_VERSION = '1.2.0';
 const LH_KEY_RE = '/^lhr_[A-Za-z0-9_-]{43}$/';
 // Light Hunt calls a sender stale after 60 seconds (STALE_MS in api/_relay.ts), so this leaves room for two lost posts.
 const LH_HEARTBEAT_SECONDS = 20;
@@ -1171,7 +1171,7 @@ function lh_vote_state()
         // A winner with an intro. The handoff records the last insert across poller restarts.
         'chain' => null, 'handoff' => null, 'pair' => null,
         // A visitor's shout-out: the clip downloaded for this song, and the clip FPP was given.
-        'shout' => null, 'say' => null, 'named' => null,
+        'shout' => null, 'say' => null, 'named' => null, 'shoutNext' => null,
         'results' => array(), 'nextTry' => 0,
     );
 }
@@ -1337,6 +1337,9 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
     if (!$playing && lh_vote_finishing($V)) {
         return; // paused: the same item resuming is not a new song, so keep what was playing and where its clock was
     }
+    if ($report['state'] === 'off') {
+        $V['shoutNext'] = null;
+    }
     $clip = $playing && lh_shout_is_clip($report);
     $sig = $playing ? ($clip ? LH_SHOUT_PREFIX : lh_signature($report)) : null; // FPP can name the glow before the clip: one item
     $played = lh_seconds(isset($fpp['seconds_played']) ? $fpp['seconds_played'] : null);
@@ -1353,7 +1356,8 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
     }
 
     if ($newSong) {
-        $hadNext = $V['say'] !== null || $V['chain'] !== null || $V['queued'] !== null;
+        $sayNext = $V['say']['nextMedia'] ?? null;
+        $hadNext = $V['say'] !== null || $V['chain'] !== null || $V['queued'] !== null || ($V['shoutNext'] ?? null) !== null;
         $V['winnerUntil'] = $V['playedTitle'] = null;
         $here = array(isset($report['name']) ? $report['name'] : null, isset($report['mediaFilename']) ? $report['mediaFilename'] : null);
         $V['shout'] = null; // it was offered for the song before; Light Hunt offers it again
@@ -1421,7 +1425,8 @@ function lh_vote_follow(&$S, $fpp, $report, $io, $mono)
             $chain['playing'] = true;
             $V['chain'] = $chain;
         }
-        if ($hadNext || $V['queued'] !== null || $V['chain'] !== null) {
+        $V['shoutNext'] = ($clip && $V['queued'] === null && $V['chain'] === null) ? ($sayNext ?? ($V['shoutNext'] ?? null)) : null;
+        if ($hadNext || $V['queued'] !== null || $V['chain'] !== null || $V['shoutNext'] !== null) {
             lh_vote_next_write(lh_audio_next($V, $report, $S['playlist']), lh_audio_clip_first($V));
         }
     }
@@ -1672,7 +1677,8 @@ function lh_vote_tick(&$S, $fpp, $report, $key, $io, $mono, $online = true, $fol
                 $none = null;
                 lh_shout_play($V, $fpp, $name, null, $shout, $io, $mono, $none);
                 if ($V['say'] !== null) {
-                    lh_vote_next_write(lh_audio_next($V, $report, $S['playlist']), true);
+                    $V['say']['nextMedia'] = lh_audio_next($V, $report, $S['playlist']);
+                    lh_vote_next_write($V['say']['nextMedia'], true);
                 }
             }
             if ($shout !== null) {

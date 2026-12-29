@@ -131,6 +131,7 @@ function lh_audio_new()
         'song' => null, 'since' => 0.0, 'before' => null, 'looked' => null, 'last' => null, 'play' => null,
         'reads' => array(), 'odd' => array(), 'unsure' => false,
         'shout' => null, // active lighthunt-say-<uuid>.wav clip tracked while stopped between songs
+        'shoutLooked' => null, 'shoutEndedAt' => null,
         'samples' => array(), 'sent' => null, 'nextTry' => 0.0, 'fails' => 0, 'askAt' => null, 'old' => false,
         'told' => null, // the last play Light Hunt took as playing. Not kept over a restart: a stop then names none, and always counts
         'doubt' => false, // a "playing" report got no clear answer: Light Hunt may know a play this player is not sure of
@@ -228,24 +229,35 @@ function lh_audio_follow_shoutout(&$A, $fpp, $report, $a, $b, $behind)
  */
 function lh_audio_follow(&$A, $fpp, $a, $b, $behind = 0)
 {
+    $wasShout = is_array($A['shout'] ?? null);
     $report = lh_build_report($fpp);
     lh_audio_follow_shoutout($A, $fpp, $report, $a, $b, $behind);
+    $inShout = is_array($A['shout'] ?? null);
+    if ($inShout) {
+        $A['shoutLooked'] = $a;
+        $A['shoutEndedAt'] = null;
+    } elseif ($wasShout) {
+        $A['shoutEndedAt'] = $b;
+    }
     $ms = $fpp['milliseconds_elapsed'] ?? null; // Falcon Player 8 and newer
     $playing = $report['state'] === 'playing' && isset($report['mediaFilename']) && !lh_shout_is_clip($report);
     $A['old'] = $playing && !is_numeric($ms);
     $song = $playing && !$A['old'] ? $report['mediaFilename'] : null;
     if ($song !== $A['song']) {
-        $A['before'] = $A['song'] !== null ? $A['looked'] : null;
+        $A['before'] = $A['song'] !== null ? $A['looked'] : ($song !== null ? ($A['shoutLooked'] ?? null) : null);
         $A['song'] = $song;
         $A['since'] = $b;
         $A['reads'] = $A['odd'] = array();
+        if ($song !== null) {
+            $A['shoutLooked'] = null;
+        }
     }
     $A['looked'] = $a;
     // The song that was just told, named again after a gap: the same play, or the song once more? Nothing is said until the
     // readings show it. Without this the old start went out again, a second into the song's second play.
     $A['unsure'] = $A['play'] !== null && $A['play']['name'] === $song && count($A['reads']) < 3 && $b - $A['since'] < 3000;
-    if ($A['play'] !== null && $A['play']['name'] !== $song && $b - $A['since'] >= ($song === null ? 500 : 2000)) {
-        $A['play'] = null; // a gap between two songs is shorter than that
+    if ($A['play'] !== null && $A['play']['name'] !== $song && ($inShout || $b - $A['since'] >= ($song === null ? 500 : 2000))) {
+        $A['play'] = null; // a gap between two songs is shorter than that; a shout-out ends the previous song at once
     }
     // Below 30 ms the sound has not come out yet: Falcon Player holds the position at 0 until it does.
     if ($song === null || $ms < 30) {
@@ -256,6 +268,12 @@ function lh_audio_follow(&$A, $fpp, $a, $b, $behind = 0)
         return; // started before the song before it was over: that is the old song's position
     }
     if ($A['reads'] && lh_audio_misfit($read, $A['reads']) != 0) {
+        if (count($A['reads']) < 3 && ($A['play'] === null || $A['play']['name'] !== $song)) {
+            // Not yet settled: one stale first reading (e.g. right after a shout-out) must not hold the new song in a 1.2 s odd-buffer.
+            $A['reads'] = array($read);
+            $A['odd'] = array();
+            return;
+        }
         if ($A['odd'] && lh_audio_misfit($read, $A['odd']) != 0) {
             $A['odd'] = array();
         }
@@ -282,6 +300,7 @@ function lh_audio_follow(&$A, $fpp, $a, $b, $behind = 0)
     if ($A['play'] !== null && $A['play']['name'] === $song && abs($start - $A['play']['start']) <= LH_AUDIO_MOVED) {
         $A['play']['start'] = $start;
         $A['unsure'] = false;
+        $A['shoutEndedAt'] = null;
         return;
     }
     $A['unsure'] = $A['play'] !== null;
@@ -292,6 +311,7 @@ function lh_audio_follow(&$A, $fpp, $a, $b, $behind = 0)
         $A['play'] = array('name' => $song, 'instance' => 'fpp-' . bin2hex(random_bytes(8)), 'start' => $start);
         $A['unsure'] = false;
         $A['last'] = $song;
+        $A['shoutEndedAt'] = null;
     }
 }
 
@@ -318,8 +338,16 @@ function lh_audio_pause($A, $fpp, $now)
         if (($A['shout']['startedAt'] ?? null) === null) {
             return 100;
         }
-        $left = 1000 * (lh_seconds($fpp['seconds_remaining'] ?? null) ?? 10);
+        $rawRem = $fpp['seconds_remaining'] ?? null;
+        $remSec = is_numeric($rawRem) ? (float) $rawRem : lh_seconds($rawRem);
+        $left = $remSec !== null ? 1000 * $remSec : (is_int($A['shout']['durationMs'] ?? null) ? ($A['shout']['startedAt'] + $A['shout']['durationMs'] - $now) : 10000);
+        if ($left < 2000) {
+            return 100;
+        }
         return count($A['shout']['reads'] ?? array()) < 10 || $left < 3500 ? 150 : 250;
+    }
+    if (($A['shoutEndedAt'] ?? null) !== null && $now - $A['shoutEndedAt'] < 5000 && !$A['old']) {
+        return 100;
     }
     return !$fpp || $A['old'] || lh_build_report($fpp)['state'] === 'off' ? 2000 : ($now - $A['since'] < 60000 ? 200 : 1000);
 }
@@ -759,7 +787,7 @@ function lh_audio_next($V, $report, $playlist)
         $media = $forIntro ? ($chain['introMedia'] ?? null) : ($chain['songMedia'] ?? null);
     }
     if ($name === null) {
-        return $report['upNext'][0]['mediaFilename'] ?? null;
+        return $report['upNext'][0]['mediaFilename'] ?? ($V['shoutNext'] ?? null);
     }
     if (is_string($media) && $media !== '') {
         return lh_clip($media);

@@ -594,6 +594,61 @@ lh_vote_play($S, $busFpp, 'Show', 'round-1', 'Picked.fseq', $busIo, 100);
 $busPublished = lh_vote_next_read();
 same(array($busPublished['nextMedia'] ?? null, $busPublished['clipFirst'] ?? null), array('Picked.mp3', false), 'lh_vote_play publishes winning song to vote-next bus immediately');
 
+// 12. Post-shoutout fast cadence, stale elapsed rejection, and standalone shout-out next preservation.
+$shoutId = '9a7e0c1d-2e3f-4a5b-8c1e-5d4a4b6f9a7e';
+$shoutFpp = function ($ms, $rem) use ($shoutId) {
+    return array(
+        'fppd' => 'running', 'version' => '10.2', 'status_name' => 'playing',
+        'current_song' => LH_SHOUT_PREFIX . $shoutId . '.wav',
+        'current_sequence' => LH_SHOUT_PREFIX . $shoutId . '.fseq',
+        'milliseconds_elapsed' => $ms, 'seconds_remaining' => (string) $rem,
+    );
+};
+$shA = lh_audio_new();
+// Song A playing first.
+for ($k = 0; $k < 4; $k++) {
+    $t = 1000.0 + $k * 100.0;
+    lh_audio_follow($shA, array('fppd' => 'running', 'version' => '10.2', 'status_name' => 'playing', 'current_song' => 'A.mp3', 'milliseconds_elapsed' => 5000 + $k * 100), $t, $t + 4.0);
+}
+same($shA['play']['name'] ?? null, 'A.mp3', 'post-shoutout: Song A settled before shout-out');
+// Shout-out starts: previous play clears immediately (no 500 ms hold) and shout-out settles in 3 reads.
+for ($k = 0; $k < 3; $k++) {
+    $t = 2000.0 + $k * 100.0;
+    lh_audio_follow($shA, $shoutFpp(100 + $k * 100, 4), $t, $t + 4.0);
+}
+same($shA['play'], null, 'post-shoutout: Song A play clears immediately when shout-out begins');
+same(is_array($shA['shout']) && $shA['shout']['startedAt'] !== null, true, 'post-shoutout: shout-out settles cleanly');
+// Final 2 s of shout-out polls at 100 ms.
+same(lh_audio_pause($shA, $shoutFpp(2500, 1.5), 4500.0), 100, 'post-shoutout: final 2 s of shout-out polls at 100 ms');
+// Shout-out ends into dark tail / All Lights Off / brief idle handover: polls at 100 ms for 5 s (never 200 ms or 2000 ms).
+$darkFpp = array('fppd' => 'running', 'version' => '10.2', 'status_name' => 'playing', 'current_song' => '', 'current_sequence' => LH_SHOUT_DARK);
+lh_audio_follow($shA, $darkFpp, 6000.0, 6004.0);
+same(lh_audio_pause($shA, $darkFpp, 6100.0), 100, 'post-shoutout: dark tail right after shout-out polls at 100 ms');
+$idleFpp = array('fppd' => 'running', 'version' => '10.2', 'status_name' => 'idle', 'current_song' => '', 'current_sequence' => '');
+same(lh_audio_pause($shA, $idleFpp, 6200.0), 100, 'post-shoutout: brief idle handover right after shout-out still polls at 100 ms (not 2000 ms)');
+same(lh_audio_pause($shA, $idleFpp, 11500.0), 2000, 'post-shoutout: idle handover relaxes back to 2000 ms after 5 s');
+// Song B starts with one stale FPP 10.2 elapsed reading (4200 ms from shout-out!), followed by real 50/150/250 ms reads:
+// must NOT get trapped in a 1200 ms odd-buffer!
+lh_audio_follow($shA, array('fppd' => 'running', 'version' => '10.2', 'status_name' => 'playing', 'current_song' => 'B.mp3', 'milliseconds_elapsed' => 4200), 6300.0, 6304.0);
+lh_audio_follow($shA, array('fppd' => 'running', 'version' => '10.2', 'status_name' => 'playing', 'current_song' => 'B.mp3', 'milliseconds_elapsed' => 50), 6400.0, 6404.0);
+lh_audio_follow($shA, array('fppd' => 'running', 'version' => '10.2', 'status_name' => 'playing', 'current_song' => 'B.mp3', 'milliseconds_elapsed' => 150), 6500.0, 6504.0);
+lh_audio_follow($shA, array('fppd' => 'running', 'version' => '10.2', 'status_name' => 'playing', 'current_song' => 'B.mp3', 'milliseconds_elapsed' => 250), 6600.0, 6604.0);
+same($shA['play']['name'] ?? null, 'B.mp3', 'post-shoutout: Song B settles in ~200 ms even after a stale shout-out elapsed read');
+same(abs(($shA['play']['start'] ?? 0) - 6352.0) < 10.0, true, 'post-shoutout: Song B start matches real position (not stale shout-out position)');
+same($shA['shoutEndedAt'], null, 'post-shoutout: shoutEndedAt clears once Song B settles');
+
+// Standalone shout-out preserves nextMedia across shout-out playback even when FPP inserted playlist has empty upNext.
+$S2 = lh_new_state();
+$S2['playlist'] = $busPlaylist;
+$S2['vote']['say'] = array('id' => $shoutId, 'media' => LH_SHOUT_PREFIX . $shoutId . '.wav', 'at' => 100, 'name' => null, 'seconds' => 4, 'from' => null, 'nextMedia' => 'Picked.mp3');
+$shoutReport = lh_build_report($shoutFpp(100, 4)); // empty upNext because count=4 !== playlist total
+lh_vote_follow($S2, $shoutFpp(100, 4), $shoutReport, array(), 105);
+same(lh_audio_next($S2['vote'], $shoutReport, $S2['playlist']), 'Picked.mp3', 'standalone shout-out: preserves nextMedia while shout-out plays');
+same(lh_audio_clip_first($S2['vote']), false, 'standalone shout-out: clipFirst clears once shout-out starts');
+$afterReport = lh_build_report(array('status_name' => 'playing', 'current_song' => 'Picked.mp3', 'current_sequence' => 'Picked.fseq'));
+lh_vote_follow($S2, array('status_name' => 'playing', 'current_song' => 'Picked.mp3', 'current_sequence' => 'Picked.fseq'), $afterReport, array(), 110);
+same($S2['vote']['shoutNext'], null, 'standalone shout-out: shoutNext clears once post-shoutout song begins');
+
 if ($failed) {
     echo "$failed of $count phone audio rule checks failed\n";
     exit(1);
