@@ -586,6 +586,34 @@ same(array($doc['state'], in_array('One.mp3', $names(), true), $doc['failed']), 
 $GLOBALS['asked'] = array();
 $send($good);
 same(in_array('One.mp3', $names(), true), false, 'and never offered again');
+/* ---------- Tmpfs prepare-next.json (zero SD card wear, 15 s TTL, precedence) ---------- */
+
+$prepShm = "$media/shm";
+$tPrep = 1766800000.0;
+lh_write_json('status.json', array('nextMedia' => 'StatusSong.mp3', 'nextClipFirst' => true, 'statusAt' => $tPrep), 0644);
+@unlink(lh_vote_next_path($prepShm));
+@unlink(lh_prepare_next_path($prepShm));
+same(lh_prepare_next_path($prepShm), "$prepShm/lighthunt-prepare-next.json", 'prepare-next path uses tmpfs dir');
+same(lh_prepare_next_write('Prepared.mp3', $prepShm, $tPrep + 1.0), true, 'prepare-next atomic write succeeds');
+same(glob("$prepShm/lighthunt-prepare-next.json*.tmp"), array(), 'prepare-next leaves no .tmp files');
+same(lh_prepare_next_read($prepShm, $tPrep + 5.0), array('nextMedia' => 'Prepared.mp3', 'at' => $tPrep + 1.0), 'prepare-next read returns fresh entry');
+same(lh_audio_read_next($prepShm, $tPrep + 5.0), array('nextMedia' => 'Prepared.mp3', 'clipFirst' => true), 'prepare-next beats status.json and preserves status clipFirst');
+// Precedence below vote-next.json when vote-next is fresh and newer than status.json.
+lh_vote_next_write('Voted.mp3', false, $prepShm, $tPrep + 2.0);
+same(lh_audio_read_next($prepShm, $tPrep + 5.0), array('nextMedia' => 'Voted.mp3', 'clipFirst' => false), 'vote-next.json takes precedence over prepare-next.json');
+@unlink(lh_vote_next_path($prepShm));
+// 15 s TTL expiry falls back cleanly to status.json.
+same(lh_prepare_next_read($prepShm, $tPrep + 16.0), null, 'prepare-next expires after 15 s TTL');
+same(lh_audio_read_next($prepShm, $tPrep + 16.0), array('nextMedia' => 'StatusSong.mp3', 'clipFirst' => true), 'expired prepare-next falls back to status.json');
+// Zero SD card wear: when /dev/shm is unavailable, never writes to lh_data_dir().
+$savedShm = getenv('LIGHTHUNT_SHM_DIR');
+putenv("LIGHTHUNT_SHM_DIR=$media/no-such-shm");
+same(lh_prepare_next_path(), null, 'prepare-next returns null when tmpfs unavailable (zero SD wear)');
+same(lh_prepare_next_write('NoSdWear.mp3'), false, 'prepare-next refuses write when tmpfs unavailable');
+same(is_file(lh_data_dir() . '/lighthunt-prepare-next.json'), false, 'prepare-next never writes to SD card data dir');
+putenv("LIGHTHUNT_SHM_DIR=$savedShm");
+@unlink(lh_prepare_next_path($prepShm));
+
 lh_audio_forget();
 
 echo "OK: $count phone audio checks passed\n";

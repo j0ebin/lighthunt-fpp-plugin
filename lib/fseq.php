@@ -115,6 +115,51 @@ function lh_fseq_info(string $path): ?array
 }
 
 /**
+ * Fast-path FSEQ v1/v2 stepTime reader: reads only the first 28 bytes (never variable headers or
+ * layout blocks) and caches up to 64 entries in an LRU keyed by [path, mtime, size, inode].
+ */
+function lh_fseq_step_ms(string $path): ?int
+{
+    static $cache = array();
+    clearstatcache(true, $path);
+    $st = @stat($path);
+    if ($st === false || (($st['mode'] & 0170000) !== 0100000)) {
+        return null;
+    }
+    $size = (int) $st['size'];
+    if ($size < 28) {
+        return null;
+    }
+    $key = $path . "\0" . $st['mtime'] . "\0" . $size . "\0" . $st['ino'];
+    if (array_key_exists($key, $cache)) {
+        $val = $cache[$key];
+        unset($cache[$key]);
+        $cache[$key] = $val;
+        return $val;
+    }
+    $in = @fopen($path, 'rb');
+    if (!$in) {
+        return null;
+    }
+    $head = (string) fread($in, 28);
+    fclose($in);
+    $step = null;
+    if (strlen($head) === 28 && substr($head, 0, 4) === 'PSEQ') {
+        $data = unpack('v', $head, 4)[1];
+        $version = ord($head[7]);
+        $ms = ord($head[18]);
+        if (($version === 1 || $version === 2) && $data >= ($version === 1 ? 28 : 32) && $data <= $size && $ms >= 1) {
+            $step = $ms;
+        }
+    }
+    if (count($cache) >= 64) {
+        unset($cache[array_key_first($cache)]);
+    }
+    $cache[$key] = $step;
+    return $step;
+}
+
+/**
  * Writes a full-width version 2.0 file, zlib blocks, laid out as FPP writes one itself. $frame($i) gives the $channels
  * bytes of frame $i. One frame is held at a time. False, and no file, when anything goes wrong.
  */

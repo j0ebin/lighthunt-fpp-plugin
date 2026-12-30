@@ -221,11 +221,15 @@ if (function_exists('socket_create')) {
     if (function_exists('proc_open')) {
         $asyncPayloadHex = bin2hex(build_multisync_packet(1, 1, 400, 20.0, 'InstantStop.mp3'));
         $childCode = sprintf(
-            'usleep(15000); $s = socket_create(AF_INET, SOCK_DGRAM, SOL_UDP); $p = hex2bin("%s"); socket_sendto($s, $p, strlen($p), 0, "127.0.0.1", %d); socket_close($s);',
+            'fwrite(STDOUT, "R"); fflush(STDOUT); usleep(15000); $s = socket_create(AF_INET, SOCK_DGRAM, SOL_UDP); $p = hex2bin("%s"); socket_sendto($s, $p, strlen($p), 0, "127.0.0.1", %d); socket_close($s);',
             $asyncPayloadHex,
             $boundPort
         );
-        $proc = proc_open(array(PHP_BINARY, '-r', $childCode), array(), $pipes);
+        $proc = proc_open(array(PHP_BINARY, '-r', $childCode), array(1 => array('pipe', 'w')), $pipes);
+        if (is_resource($proc)) {
+            @fread($pipes[1], 1);
+            fclose($pipes[1]);
+        }
         $tAsync0 = lh_audio_ms();
         $resAsync = lh_multisync_wait($rx, 1000);
         $asyncMs = lh_audio_ms() - $tAsync0;
@@ -238,6 +242,86 @@ if (function_exists('socket_create')) {
 
     socket_close($tx);
     lh_multisync_close($rx);
+}
+
+/* ---------- 4b. Wave 9A: LH_MULTISYNC_ACTION_PREPARE, lh_multisync_parse_any, lh_multisync_stream, float64 sequence frame*stepMs ---------- */
+
+same(LH_MULTISYNC_ACTION_PREPARE, 4, 'LH_MULTISYNC_ACTION_PREPARE constant is 4');
+
+$prepMedia = build_multisync_packet(LH_MULTISYNC_ACTION_PREPARE, 1, 0, 0.0, 'NextSong.mp3');
+same(lh_multisync_parse($prepMedia), null, 'lh_multisync_parse stays backwards-compatible (ignores action 4 prepare)');
+same(lh_multisync_parse_any($prepMedia), array('type' => 'media', 'action' => 'prepare', 'file' => 'NextSong.mp3', 'seconds' => 0.0, 'frame' => 0), 'lh_multisync_parse_any parses media PREPARE action 4');
+
+$seqSync = build_multisync_packet(2, 0, 1000, 0.0, 'ShowSeq.fseq');
+same(lh_multisync_parse($seqSync), null, 'lh_multisync_parse stays backwards-compatible (ignores sequence packets)');
+same(lh_multisync_parse_any($seqSync), array('type' => 'sequence', 'action' => 'sync', 'file' => 'ShowSeq.fseq', 'seconds' => 0.0, 'frame' => 1000), 'lh_multisync_parse_any parses sequence SYNC packet');
+
+$seqPrep = build_multisync_packet(4, 0, 0, 0.0, 'NextSeq.fseq');
+same(lh_multisync_parse_any($seqPrep), array('type' => 'sequence', 'action' => 'prepare', 'file' => 'NextSeq.fseq', 'seconds' => 0.0, 'frame' => 0), 'lh_multisync_parse_any parses sequence PREPARE packet');
+
+// Sequence frame * stepMs conversion using lh_fseq_step_ms() and float64 arithmetic (32-bit Pi int32-safe!).
+$seqDir = $tmp . '/sequences';
+@mkdir($seqDir, 0700, true);
+$fseq25 = pack('a4vCCvVVCCCCCC', 'PSEQ', 32, 0, 2, 32, 100, 10000, 25, 0, 0, 0, 0, 0) . str_repeat("\0", 64);
+$fseq50 = pack('a4vCCvVVCCCCCC', 'PSEQ', 32, 0, 2, 32, 100, 10000, 50, 0, 0, 0, 0, 0) . str_repeat("\0", 64);
+file_put_contents("$seqDir/ShowSeq.fseq", $fseq25);
+file_put_contents("$seqDir/LongSeq.fseq", $fseq50);
+
+$stSeq = lh_audio_multisync_to_status(
+    array('type' => 'sequence', 'action' => 'sync', 'file' => 'ShowSeq.fseq', 'seconds' => 0.0, 'frame' => 1000),
+    $base,
+    $seqDir
+);
+same($stSeq['status_name'], 'playing', 'sequence sync -> status_name playing');
+same($stSeq['current_sequence'], 'ShowSeq.fseq', 'sequence sync -> current_sequence set');
+same($stSeq['milliseconds_elapsed'], 25000, 'sequence sync -> frame 1000 * 25 ms = 25000 ms');
+same($stSeq['seconds_played'], '25', 'sequence sync -> seconds_played 25');
+
+// Huge frame count past 32-bit signed int32 limit (100,000,000 * 50 = 5,000,000,000 > 2^31-1): float64 stays positive & exact.
+$stHuge = lh_audio_multisync_to_status(
+    array('type' => 'sequence', 'action' => 'sync', 'file' => 'LongSeq.fseq', 'seconds' => 0.0, 'frame' => 100000000),
+    $base,
+    $seqDir
+);
+same((float) $stHuge['milliseconds_elapsed'], 5000000000.0, 'sequence float64 arithmetic avoids int32 overflow on huge frame counts');
+same($stHuge['seconds_played'], '5000000', 'sequence huge frame seconds_played exact');
+
+// Sequence PREPARE returns null (not playing yet); missing fseq falls back to packet seconds; traversal ignored.
+same(lh_audio_multisync_to_status(lh_multisync_parse_any($seqPrep), $base, $seqDir), null, 'sequence prepare -> null');
+$stMissingSeq = lh_audio_multisync_to_status(
+    array('type' => 'sequence', 'action' => 'sync', 'file' => 'Unknown.fseq', 'seconds' => 12.5, 'frame' => 500),
+    $base,
+    $seqDir
+);
+same($stMissingSeq['milliseconds_elapsed'], 12500, 'missing fseq falls back to packet seconds');
+$stTrav = lh_audio_multisync_to_status(
+    array('type' => 'sequence', 'action' => 'sync', 'file' => '../ShowSeq.fseq', 'seconds' => 3.0, 'frame' => 1000),
+    $base,
+    $seqDir
+);
+same($stTrav['milliseconds_elapsed'], 3000, 'path traversal does not read parent fseq');
+
+// lh_multisync_stream & lh_multisync_drain_any round-trip via stream_select().
+same(lh_multisync_stream(null), null, 'lh_multisync_stream(null) returns null safely');
+if (function_exists('socket_create') && function_exists('socket_export_stream')) {
+    $rx2 = lh_multisync_open(0, '127.0.0.1');
+    $st2 = lh_multisync_stream($rx2);
+    ok(is_resource($st2), 'lh_multisync_stream exports usable stream resource');
+    $addr2 = '';
+    $port2 = 0;
+    socket_getsockname($rx2, $addr2, $port2);
+    $tx2 = socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
+    socket_sendto($tx2, $prepMedia, strlen($prepMedia), 0, '127.0.0.1', $port2);
+    socket_sendto($tx2, $seqSync, strlen($seqSync), 0, '127.0.0.1', $port2);
+    $rArr = array($st2);
+    $wArr = null;
+    $eArr = null;
+    same(stream_select($rArr, $wArr, $eArr, 0, 100000), 1, 'exported MultiSync stream triggers stream_select()');
+    $allEv = lh_multisync_drain_any($rx2);
+    same(count($allEv), 2, 'lh_multisync_drain_any returns both prepare and sequence events');
+    same(array($allEv[0]['action'], $allEv[1]['type']), array('prepare', 'sequence'), 'drain_any preserves arrival order and types');
+    socket_close($tx2);
+    lh_multisync_close($rx2);
 }
 
 /* ---------- 5. audio-run.php wiring checks ---------- */

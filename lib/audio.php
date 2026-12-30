@@ -2,6 +2,8 @@
 namespace LightHunt;
 
 require_once __DIR__ . '/multisync.php';
+require_once __DIR__ . '/fseq.php';
+require_once __DIR__ . '/fppws.php';
 
 /**
  * Phone audio, the player's side. Off until the owner turns it on in Show tools on Light Hunt. Two processes of their
@@ -810,18 +812,21 @@ function lh_audio_clip_first($V)
 }
 
 /**
- * Converts a parsed FPP MultiSync media event (from lh_multisync_parse) into an FPP status
- * array suitable for lh_audio_follow() / lh_build_report(), preserving metadata fields
+ * Converts a parsed FPP MultiSync event (from lh_multisync_parse or lh_multisync_parse_any) into an FPP
+ * status array suitable for lh_audio_follow() / lh_build_report(), preserving metadata fields
  * (version, uuid, mode_name, current_playlist) from an optional base status.
  *
- * Returns null for 'open' (pre-play prepare) or invalid events. Pure.
+ * For sequence events ('type' === 'sequence'), converts frame * stepMs using IEEE-754 float64
+ * arithmetic (32-bit PHP int32-safe on long sequences) via lh_fseq_step_ms().
+ * Returns null for 'open'/'prepare' or invalid events. Pure (apart from read-only FSEQ header lookup).
  */
-function lh_audio_multisync_to_status($event, $base = null)
+function lh_audio_multisync_to_status($event, $base = null, $seqDir = null)
 {
     if (!is_array($event) || !isset($event['action']) || !is_string($event['action'])) {
         return null;
     }
     $action = $event['action'];
+    $type = isset($event['type']) && is_string($event['type']) ? $event['type'] : 'media';
     $out = is_array($base) ? $base : array();
 
     if ($action === 'start' || $action === 'sync') {
@@ -829,6 +834,44 @@ function lh_audio_multisync_to_status($event, $base = null)
         if ($file === '') {
             return null;
         }
+        if ($type === 'sequence') {
+            $frameRaw = $event['frame'] ?? null;
+            if (!is_numeric($frameRaw)) {
+                return null;
+            }
+            $frame = (float) $frameRaw;
+            if (is_nan($frame) || !is_finite($frame) || $frame < 0.0) {
+                return null;
+            }
+            $msFloat = null;
+            $safeFile = str_replace('\\', '/', $file);
+            if (!in_array('..', explode('/', $safeFile), true) && strpos($safeFile, '/') !== 0) {
+                $baseDir = is_string($seqDir) && $seqDir !== '' ? rtrim($seqDir, '/') : (lh_media_dir() . '/sequences');
+                $stepMs = lh_fseq_step_ms($baseDir . '/' . $safeFile);
+                if ($stepMs !== null && $stepMs >= 1) {
+                    $msFloat = $frame * (float) $stepMs;
+                }
+            }
+            if ($msFloat === null) {
+                $sec = isset($event['seconds']) && is_numeric($event['seconds']) ? (float) $event['seconds'] : -1.0;
+                if (is_nan($sec) || !is_finite($sec) || $sec < 0.0) {
+                    return null;
+                }
+                $msFloat = $sec * 1000.0;
+            }
+            $msRounded = round($msFloat);
+            $ms = $msRounded <= (float) PHP_INT_MAX ? (int) $msRounded : $msRounded;
+            if (($out['current_sequence'] ?? '') !== $file) {
+                $out['current_song'] = '';
+                unset($out['seconds_remaining']);
+            }
+            $out['status_name'] = 'playing';
+            $out['current_sequence'] = $file;
+            $out['milliseconds_elapsed'] = $ms;
+            $out['seconds_played'] = sprintf('%.0f', floor($msRounded / 1000.0));
+            return $out;
+        }
+
         $sec = isset($event['seconds']) && is_numeric($event['seconds']) ? (float) $event['seconds'] : -1.0;
         if (is_nan($sec) || !is_finite($sec) || $sec < 0.0) {
             return null;
@@ -859,17 +902,17 @@ function lh_audio_multisync_to_status($event, $base = null)
 }
 
 /**
- * Merges a freshly received MultiSync media event with an HTTP /api/fppd/status reading.
+ * Merges a freshly received MultiSync media or sequence event with an HTTP /api/fppd/status reading.
  * Prefers the HTTP reading when it already reflects the MultiSync state (preserving exact
  * HTTP RTT bounds for lh_audio_follow), and applies the MultiSync event immediately whenever
  * HTTP failed or lags behind a song start, stop, or mid-song seek. Pure.
  */
-function lh_audio_multisync_merge($fpp, $event, $fallbackBase = null)
+function lh_audio_multisync_merge($fpp, $event, $fallbackBase = null, $seqDir = null)
 {
     if (!is_array($event)) {
         return $fpp;
     }
-    $msStatus = lh_audio_multisync_to_status($event, is_array($fpp) ? $fpp : $fallbackBase);
+    $msStatus = lh_audio_multisync_to_status($event, is_array($fpp) ? $fpp : $fallbackBase, $seqDir);
     if ($msStatus === null) {
         return $fpp;
     }
@@ -877,12 +920,14 @@ function lh_audio_multisync_merge($fpp, $event, $fallbackBase = null)
         return $msStatus;
     }
     $action = $event['action'] ?? null;
+    $type = isset($event['type']) && is_string($event['type']) ? $event['type'] : 'media';
     $report = lh_build_report($fpp);
     if ($action === 'stop') {
         return $report['state'] === 'playing' ? $msStatus : $fpp;
     }
     if ($action === 'start' || $action === 'sync') {
-        if ($report['state'] !== 'playing' || ($fpp['current_song'] ?? '') !== $event['file']) {
+        $field = $type === 'sequence' ? 'current_sequence' : 'current_song';
+        if ($report['state'] !== 'playing' || ($fpp[$field] ?? '') !== $event['file']) {
             return $msStatus;
         }
         if ($action === 'sync' && isset($fpp['milliseconds_elapsed']) && is_numeric($fpp['milliseconds_elapsed'])
@@ -891,6 +936,46 @@ function lh_audio_multisync_merge($fpp, $event, $fallbackBase = null)
         }
     }
     return $fpp;
+}
+
+/**
+ * Merges an FPP 10.3+ /fppdws?quiet=1 wake event with a confirming localhost HTTP /api/fppd/status reading.
+ * Prefers the confirming HTTP reading (with tight [a, b] bounds) when fast and consistent with WS;
+ * falls back to WS status with [wsAt - 2, wsAt] bounds whenever HTTP fails, is slow, or lags behind WS.
+ * Returns [a, b, status]. Pure.
+ */
+function lh_audio_ws_merge($fpp, $wsStatus, $wsAt, $a, $b, $fallbackBase = null)
+{
+    if (!is_array($wsStatus)) {
+        return array($a, $b, $fpp);
+    }
+    $base = is_array($fpp) ? $fpp : (is_array($fallbackBase) ? $fallbackBase : array());
+    $wsMerged = $wsStatus + $base;
+    $wsB = is_numeric($wsAt) ? (float) $wsAt : (float) $b;
+    $wsA = $wsB - 2.0;
+    if (!is_array($fpp)) {
+        return array($wsA, $wsB, $wsMerged);
+    }
+    $httpRep = lh_build_report($fpp);
+    $wsRep = lh_build_report($wsMerged);
+    if ($wsRep['state'] !== 'playing') {
+        return $httpRep['state'] === 'playing' ? array($wsA, $wsB, $wsMerged) : array($a, $b, $fpp);
+    }
+    $wsSong = (string) ($wsMerged['current_song'] ?? '');
+    $wsSeq = (string) ($wsMerged['current_sequence'] ?? '');
+    if ($httpRep['state'] !== 'playing'
+        || ($wsSong !== '' && ($fpp['current_song'] ?? '') !== $wsSong)
+        || ($wsSong === '' && $wsSeq !== '' && ($fpp['current_sequence'] ?? '') !== $wsSeq)) {
+        return array($wsA, $wsB, $wsMerged);
+    }
+    if (isset($wsMerged['milliseconds_elapsed']) && is_numeric($wsMerged['milliseconds_elapsed'])) {
+        if (!isset($fpp['milliseconds_elapsed']) || !is_numeric($fpp['milliseconds_elapsed'])
+            || abs((float) $fpp['milliseconds_elapsed'] - (float) $wsMerged['milliseconds_elapsed']) > LH_AUDIO_MOVED
+            || ((float) $b - (float) $a) > 2.0 * LH_AUDIO_QUICK) {
+            return array($wsA, $wsB, $wsMerged);
+        }
+    }
+    return array($a, $b, $fpp);
 }
 
 /**
@@ -967,8 +1052,81 @@ function lh_vote_next_read($dir = null, $now = null, $maxAge = 30.0)
 }
 
 /**
- * Resolves the current nextMedia and clipFirst for audio-run.php, preferring vote-next.json
- * whenever it is newer than status.json and < 30 s old.
+ * RAM-only tmpfs path for MultiSync PREPARE/OPEN next-song hints (/dev/shm/lighthunt-prepare-next.json).
+ * Returns null when /dev/shm is unavailable (never falls back to SD card: zero SD card wear).
+ */
+function lh_prepare_next_path($dir = null)
+{
+    if (is_string($dir) && $dir !== '') {
+        return rtrim($dir, '/') . '/lighthunt-prepare-next.json';
+    }
+    $shm = getenv('LIGHTHUNT_SHM_DIR') ?: '/dev/shm';
+    return is_dir($shm) && is_writable($shm)
+        ? rtrim($shm, '/') . '/lighthunt-prepare-next.json'
+        : null;
+}
+
+/** Atomically writes the MultiSync PREPARE/OPEN next-song hint to tmpfs (.tmp + rename, zero SD wear). */
+function lh_prepare_next_write($nextMedia, $dir = null, $now = null)
+{
+    $path = lh_prepare_next_path($dir);
+    if ($path === null) {
+        return false;
+    }
+    $parent = dirname($path);
+    if (!is_dir($parent) || !is_writable($parent)) {
+        return false;
+    }
+    $payload = array(
+        'nextMedia' => is_string($nextMedia) && $nextMedia !== '' ? $nextMedia : null,
+        'at' => $now !== null ? (float) $now : microtime(true),
+    );
+    $tmp = $path . '.' . getmypid() . '.' . mt_rand(1000, 9999) . '.tmp';
+    $old = umask(0077);
+    $body = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    $ok = $body !== false && @file_put_contents($tmp, $body) === strlen($body);
+    umask($old);
+    if (!$ok) {
+        @unlink($tmp);
+        return false;
+    }
+    @chmod($tmp, 0644);
+    if (!@rename($tmp, $path)) {
+        @unlink($tmp);
+        return false;
+    }
+    return true;
+}
+
+/** Reads the fresh prepare-next IPC file if present and < $maxAge seconds old (default 15 s); else null. */
+function lh_prepare_next_read($dir = null, $now = null, $maxAge = 15.0)
+{
+    $path = lh_prepare_next_path($dir);
+    if ($path === null) {
+        return null;
+    }
+    $raw = @file_get_contents($path);
+    if ($raw === false) {
+        return null;
+    }
+    $data = json_decode($raw, true, 512, JSON_INVALID_UTF8_SUBSTITUTE);
+    if (!is_array($data) || !isset($data['at']) || !is_numeric($data['at'])) {
+        return null;
+    }
+    $t = $now !== null ? (float) $now : microtime(true);
+    $at = (float) $data['at'];
+    if ($t - $at >= $maxAge || $at > $t + 5.0) {
+        return null;
+    }
+    $nextMedia = isset($data['nextMedia']) && is_string($data['nextMedia']) && $data['nextMedia'] !== '' ? $data['nextMedia'] : null;
+    return array('nextMedia' => $nextMedia, 'at' => $at);
+}
+
+/**
+ * Resolves the current nextMedia and clipFirst for audio-run.php.
+ * Precedence: vote-next.json (when newer than status.json and < 30 s old)
+ *           > prepare-next.json (tmpfs, < 15 s old, non-null nextMedia)
+ *           > status.json.
  */
 function lh_audio_read_next($dir = null, $now = null)
 {
@@ -986,9 +1144,14 @@ function lh_audio_read_next($dir = null, $now = null)
     if ($voteNext !== null && $voteNext['at'] > $statusTime) {
         return array('nextMedia' => $voteNext['nextMedia'], 'clipFirst' => $voteNext['clipFirst']);
     }
+    $statusClipFirst = is_array($status) && !empty($status['nextClipFirst']);
+    $prepNext = lh_prepare_next_read($dir, $now, 15.0);
+    if ($prepNext !== null && $prepNext['nextMedia'] !== null) {
+        return array('nextMedia' => $prepNext['nextMedia'], 'clipFirst' => $statusClipFirst);
+    }
     $fallbackNext = is_array($status) && isset($status['nextMedia']) && is_string($status['nextMedia']) && $status['nextMedia'] !== ''
         ? $status['nextMedia'] : null;
-    return array('nextMedia' => $fallbackNext, 'clipFirst' => is_array($status) && !empty($status['nextClipFirst']));
+    return array('nextMedia' => $fallbackNext, 'clipFirst' => $statusClipFirst);
 }
 
 /**

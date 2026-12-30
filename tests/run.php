@@ -2246,7 +2246,11 @@ same(substr_count((string) $log, 'no longer accepts'), 1, '401 logged once only'
 preg_match("/function lh_file\\(.*?array\\((.*?)\\)/s", (string) file_get_contents(__DIR__ . '/../lib/lighthunt.php'), $beside);
 preg_match_all("/'([a-z-]+\\.json)'/", $beside[1], $beside);
 same(count($beside[1]) >= 6, true, 'uninstall: the list of temporary files was found');
-foreach ($beside[1] as $name) same(substr_count((string) file_get_contents(__DIR__ . '/../scripts/fpp_uninstall.sh'), "-status.json.$name\""), 1, "uninstall deletes $name");
+$uninstallSrc = (string) file_get_contents(__DIR__ . '/../scripts/fpp_uninstall.sh');
+foreach ($beside[1] as $name) same(substr_count($uninstallSrc, "-status.json.$name\""), 1, "uninstall deletes $name");
+same(substr_count($uninstallSrc, '"/dev/shm/lighthunt-prepare-next.json"'), 1, 'uninstall deletes /dev/shm/lighthunt-prepare-next.json');
+
+require __DIR__ . '/fppws.php';
 
 echo $failures === 0 ? "OK: $checks checks passed\n" : "$failures of $checks checks failed\n";
 exit($failures === 0 ? 0 : 1);

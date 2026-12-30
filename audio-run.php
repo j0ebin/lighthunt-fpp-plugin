@@ -50,19 +50,35 @@ if ($job === 'songs') {
 
 $local = $remote = null;
 $msSock = getenv('LIGHTHUNT_NO_MULTISYNC') === '1' ? null : lh_multisync_open();
+$msStream = lh_multisync_stream($msSock);
+$wsEnabled = getenv('LIGHTHUNT_NO_FPPWS') !== '1';
+$ws = $wsEnabled ? lh_fppws_new() : null;
+$wsSupported = false;
 $msEvent = null;
 $msAt = null;
+$wsEvent = null;
+$wsAt = null;
 $lastFpp = null;
 $io = array(
-    'status' => function () use (&$local, &$msEvent, &$msAt, &$lastFpp) {
+    'status' => function () use (&$local, &$msEvent, &$msAt, &$wsEvent, &$wsAt, &$lastFpp, $wsEnabled, &$wsSupported) {
         $ev = $msEvent;
         $evAt = $msAt;
         $msEvent = null;
         $msAt = null;
+        $wEv = $wsEvent;
+        $wAt = $wsAt;
+        $wsEvent = null;
+        $wsAt = null;
         list($a, $b, $r) = lh_audio_http($local, lh_fpp_url() . '/api/fppd/status', 3);
         $fpp = $r['code'] === 200 ? $r['json'] : null;
         if (is_array($fpp)) {
             $lastFpp = $fpp;
+            if ($wsEnabled && !$wsSupported && isset($fpp['version']) && lh_fppws_version_supported($fpp['version'])) {
+                $wsSupported = true;
+            }
+        }
+        if ($wEv !== null) {
+            list($a, $b, $fpp) = lh_audio_ws_merge($fpp, $wEv, $wAt, $a, $b, $lastFpp);
         }
         if ($ev !== null) {
             $merged = lh_audio_multisync_merge($fpp, $ev, $lastFpp);
@@ -103,26 +119,92 @@ while (true) {
             $error = $e->getMessage();
         }
     }
-    if ($msSock !== null) {
-        $deadline = lh_audio_ms() + $wait;
-        while (true) {
-            $left = $deadline - lh_audio_ms();
-            if ($left <= 0) {
+    $deadline = lh_audio_ms() + $wait;
+    while (true) {
+        $now = lh_audio_ms();
+        $left = $deadline - $now;
+        if ($left <= 0) {
+            break;
+        }
+        if ($ws !== null && $wsSupported) {
+            if ($ws['state'] === 'closed') {
+                lh_fppws_connect($ws, $now);
+            }
+            $wsMsgs = lh_fppws_step($ws, $now);
+            foreach ($wsMsgs as $rawMsg) {
+                $parsedWs = lh_fppws_parse_message($rawMsg);
+                if ($parsedWs !== null) {
+                    $wsEvent = $parsedWs;
+                    $wsAt = lh_audio_ms();
+                }
+            }
+            if ($wsEvent !== null) {
                 break;
             }
-            $pkt = lh_multisync_wait($msSock, $left);
-            if ($pkt === null) {
+        }
+        if ($msSock !== null) {
+            foreach (lh_multisync_drain_any($msSock) as $pkt) {
+                if ($pkt['type'] === 'media' && in_array($pkt['action'], array('prepare', 'open'), true)) {
+                    lh_prepare_next_write($pkt['file']);
+                } elseif (in_array($pkt['action'], array('start', 'stop', 'sync'), true)) {
+                    if ($pkt['type'] === 'media' && $pkt['action'] === 'start') {
+                        $prep = lh_prepare_next_read();
+                        if ($prep !== null && $prep['nextMedia'] === $pkt['file']) {
+                            $prepPath = lh_prepare_next_path();
+                            if ($prepPath !== null) @unlink($prepPath);
+                        }
+                    }
+                    $msEvent = $pkt;
+                    $msAt = lh_audio_ms();
+                }
+            }
+            if ($msEvent !== null) {
                 break;
             }
-            if (in_array($pkt['action'], array('start', 'stop', 'sync'), true)) {
+        }
+        $sleepMs = $left;
+        if ($ws !== null && $wsSupported) {
+            $due = lh_fppws_next_due_ms($ws, $now);
+            if ($due !== null) {
+                $sleepMs = min($sleepMs, max(1.0, $due - $now));
+            }
+        }
+        $read = array();
+        $write = array();
+        $except = array();
+        $wsStream = ($ws !== null && $wsSupported) ? lh_fppws_stream($ws) : null;
+        if ($wsStream !== null) {
+            $read[] = $wsStream;
+            if (lh_fppws_needs_write($ws)) {
+                $write[] = $wsStream;
+            }
+        }
+        if ($msStream !== null) {
+            $read[] = $msStream;
+        }
+        if ($read || $write) {
+            $us = (int) ceil($sleepMs * 1000.0);
+            $ready = @stream_select($read, $write, $except, intdiv($us, 1000000), $us % 1000000);
+            if ($ready === false) {
+                usleep(min(5000, max(0, (int) floor(($deadline - lh_audio_ms()) * 1000.0))));
+            }
+        } elseif ($msSock !== null) {
+            $pkt = lh_multisync_wait($msSock, $sleepMs);
+            if ($pkt !== null && in_array($pkt['action'], array('start', 'stop', 'sync'), true)) {
                 $msEvent = $pkt;
                 $msAt = lh_audio_ms();
                 break;
             }
+        } else {
+            usleep((int) round($sleepMs * 1000.0));
+            if ($sleepMs >= $left) {
+                break;
+            }
         }
-    } else {
-        usleep((int) (1000 * $wait));
     }
+}
+if ($ws !== null) {
+    lh_fppws_close($ws, true);
 }
 lh_multisync_close($msSock);
 // Ending while phones may be playing: tell them, so they stop now and not after 15 seconds of hearing nothing.

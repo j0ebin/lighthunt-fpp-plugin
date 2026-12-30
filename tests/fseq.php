@@ -178,6 +178,51 @@ require_once __DIR__ . '/../lib/fseq.php';
         putenv($had === false ? 'LIGHTHUNT_ZSTD' : "LIGHTHUNT_ZSTD=$had"); // and two that do reach zstd
         $try($bytes);
     }
+    // Fast-path lh_fseq_step_ms: reads only 28 bytes, validates magic/version/dataOffset/stepMs, and caches with immediate replacement invalidation.
+    same(LightHunt\lh_fseq_step_ms("$dir/v1.fseq"), 25, 'step_ms reads v1 file');
+    same(LightHunt\lh_fseq_step_ms("$dir/sparse.fseq"), 50, 'step_ms reads v2 file');
+    same(LightHunt\lh_fseq_step_ms("$dir/xr.fseq"), 50, 'step_ms reads v2 file with XR layout without parsing layout');
+    same(LightHunt\lh_fseq_step_ms("$dir/missing.fseq"), null, 'step_ms missing file -> null');
+    same(LightHunt\lh_fseq_step_ms($dir), null, 'step_ms directory -> null');
+    file_put_contents("$dir/short.fseq", substr($v1, 0, 27));
+    same(LightHunt\lh_fseq_step_ms("$dir/short.fseq"), null, 'step_ms < 28 bytes -> null');
+    file_put_contents("$dir/badmagic.fseq", 'XXXX' . substr($v1, 4));
+    same(LightHunt\lh_fseq_step_ms("$dir/badmagic.fseq"), null, 'step_ms bad magic -> null');
+    $badVer = $head(32, 3, 0);
+    $badVer[7] = chr(3);
+    file_put_contents("$dir/badver.fseq", $badVer . 'xxxx');
+    same(LightHunt\lh_fseq_step_ms("$dir/badver.fseq"), null, 'step_ms version 3 -> null');
+    $zeroStep = $head(32, 3, 0);
+    $zeroStep[18] = chr(0);
+    file_put_contents("$dir/zerostep.fseq", $zeroStep . 'xxxx');
+    same(LightHunt\lh_fseq_step_ms("$dir/zerostep.fseq"), null, 'step_ms stepMs=0 -> null');
+    file_put_contents("$dir/badoff.fseq", $head(999, 3, 0) . 'xxxx');
+    same(LightHunt\lh_fseq_step_ms("$dir/badoff.fseq"), null, 'step_ms dataOffset > size -> null');
+    file_put_contents("$dir/smalloff.fseq", $head(28, 3, 0) . 'xxxx');
+    same(LightHunt\lh_fseq_step_ms("$dir/smalloff.fseq"), null, 'step_ms v2 dataOffset < 32 -> null');
+
+    // Atomic file replacement within the same second invalidates cache immediately via [path, mtime, size, inode].
+    $rep = "$dir/replace.fseq";
+    $makeStep = function ($ms) {
+        return pack('a4vCCvVVCCCCCC', 'PSEQ', 32, 0, 2, 32, 10, 5, $ms, 0, 0, 0, 0, 0) . str_repeat("\0", 20);
+    };
+    file_put_contents($rep, $makeStep(25));
+    same(LightHunt\lh_fseq_step_ms($rep), 25, 'step_ms caches initial 25 ms');
+    file_put_contents("$rep.tmp", $makeStep(50));
+    rename("$rep.tmp", $rep);
+    same(LightHunt\lh_fseq_step_ms($rep), 50, 'step_ms invalidates immediately on atomic file replacement');
+
+    // 64-entry LRU stays bounded and returns accurate stepMs across > 64 distinct files.
+    $lruOk = true;
+    for ($i = 1; $i <= 70; $i++) {
+        $f = "$dir/lru-$i.fseq";
+        file_put_contents($f, $makeStep(20 + ($i % 50)));
+        if (LightHunt\lh_fseq_step_ms($f) !== 20 + ($i % 50)) {
+            $lruOk = false;
+        }
+    }
+    same($lruOk, true, 'step_ms 64-entry LRU handles > 64 files accurately');
+
     same($warnings, 0, 'damaged files raise no warnings');
     restore_error_handler();
     foreach (array_merge(glob("$dir/seq/*"), glob("$dir/*")) as $f) {
