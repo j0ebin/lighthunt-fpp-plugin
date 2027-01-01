@@ -503,10 +503,48 @@ function lh_audio_sample(&$A, $t0, $t1, $server, $took)
 }
 
 /**
+ * Asymmetric WAN RTT clock clamp.
+ * When NTP is verified healthy ($clockTrusted === true) and zero lies inside
+ * [minDiffMs - minRttMs, minDiffMs], returns 0.0 to avoid biasing synced clocks
+ * with asymmetric WAN queuing delay; otherwise returns minDiffMs - minRttMs / 2.
+ */
+function lh_clamp_asymmetric_wan_offset($minDiffMs, $minRttMs, $clockTrusted)
+{
+    if (!is_numeric($minDiffMs) || !is_numeric($minRttMs)) {
+        return 0.0;
+    }
+    $diff = (float) $minDiffMs;
+    $rtt = (float) $minRttMs;
+    if ($clockTrusted === true && $diff >= 0.0 && ($diff - $rtt) <= 0.0) {
+        return 0.0;
+    }
+    return $diff - ($rtt / 2.0);
+}
+
+/**
+ * Checks whether local Linux NTP is synchronized (cached for 60 s).
+ * Returns false on non-systemd environments or when status cannot be verified.
+ */
+function lh_ntp_is_healthy()
+{
+    static $cached = null;
+    static $checkedAt = 0;
+    $now = time();
+    if ($cached !== null && ($now - $checkedAt) < 60) {
+        return $cached;
+    }
+    $checkedAt = $now;
+    $out = @exec('timedatectl show -p NTPSynchronized --value 2>/dev/null');
+    $cached = is_string($out) && strtolower(trim($out)) === 'yes';
+    return $cached;
+}
+
+/**
  * What to add to this player's clock to get Light Hunt's, and how far off that can be. One answer gives half its round trip.
  * Where the limits of several overlap is narrower than any one of them. Null before the first answer.
+ * When $clockTrusted === true and $monoToWallMs is provided, applies lh_clamp_asymmetric_wan_offset to avoid asymmetric WAN bias.
  */
-function lh_audio_offset($samples, $now, $best = null, $skewPpm = 0.0, $drift = LH_AUDIO_DRIFT)
+function lh_audio_offset($samples, $now, $best = null, $skewPpm = 0.0, $drift = LH_AUDIO_DRIFT, $clockTrusted = false, $monoToWallMs = null)
 {
     $skewRate = max(-LH_AUDIO_SKEW_MAX_PPM, min(LH_AUDIO_SKEW_MAX_PPM, (float) $skewPpm)) / 1e6;
     $driftRate = max(LH_AUDIO_DRIFT, (float) $drift);
@@ -536,6 +574,15 @@ function lh_audio_offset($samples, $now, $best = null, $skewPpm = 0.0, $drift = 
         // estimate, as errorMs is: it takes this player's clock to stray far less than LH_AUDIO_DRIFT allows, which is the rule.
         $bestShift = max(0.0, $now - $best['at']) * $skewRate;
         $add = min($most, max($least, ($best['least'] + $best['most']) / 2 + $bestShift));
+    }
+    if ($clockTrusted === true && is_numeric($monoToWallMs)) {
+        $m2w = (float) $monoToWallMs;
+        $minDiffMs = $most - $m2w;
+        $minRttMs = $most - $least;
+        // Clamp only when zero lies inside [least - m2w, most - m2w]; otherwise retain $best skewed estimate or midpoint.
+        if ($minDiffMs >= 0.0 && ($minDiffMs - $minRttMs) <= 0.0) {
+            $add = min($most, max($least, lh_clamp_asymmetric_wan_offset($minDiffMs, $minRttMs, true) + $m2w));
+        }
     }
     return array('add' => $add, 'error' => max($add - $least, $most - $add));
 }
@@ -585,7 +632,15 @@ function lh_audio_tick(&$A, $io)
     }
 
     $play = $A['play'];
-    $clock = lh_audio_offset($A['samples'], $b, $A['best'] ?? null, $A['skewPpm'] ?? 0.0, $A['skewDrift'] ?? LH_AUDIO_DRIFT);
+    $ntpHealthy = lh_ntp_is_healthy();
+    $monoToWallMs = null;
+    if ($ntpHealthy) {
+        // Capture wall and monotonic clocks together AFTER timedatectl completes.
+        $wallNowMs = microtime(true) * 1000.0;
+        $monoNowMs = lh_audio_ms();
+        $monoToWallMs = $wallNowMs - $monoNowMs;
+    }
+    $clock = lh_audio_offset($A['samples'], $b, $A['best'] ?? null, $A['skewPpm'] ?? 0.0, $A['skewDrift'] ?? LH_AUDIO_DRIFT, $ntpHealthy, $monoToWallMs);
     $fresh = count(array_filter($A['samples'], function ($s) use ($b) { return $b - $s['at'] < 45000; })); // more than three at one every 4 seconds, so the pace holds
     // A start in Light Hunt's time needs Light Hunt's time first. Nothing has been said about this song yet, so ask with a stop.
     // Only before the first word about a play: a song the phones already play is never stopped to ask the time.

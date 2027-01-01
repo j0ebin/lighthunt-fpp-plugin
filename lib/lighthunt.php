@@ -2055,3 +2055,5 @@ require_once __DIR__ . '/audio.php';
 require_once __DIR__ . '/schedule.php';
 // "Only count my show": the stats-only switch and its daily hardware counts.
 require_once __DIR__ . '/stats.php';
+// Show-aware safe auto-update check: idle player and no show starting within buffer.
+require_once __DIR__ . '/safe_update.php';

@@ -78,7 +78,23 @@ function getEndpointslighthuntfppplugin()
         array('method' => 'POST', 'endpoint' => 'doctorrun', 'callback' => 'lighthuntfpppluginDoctorRun'),
         array('method' => 'GET', 'endpoint' => 'doctordesign', 'callback' => 'lighthuntfpppluginDoctorDesign'),
         array('method' => 'POST', 'endpoint' => 'doctorsetting', 'callback' => 'lighthuntfpppluginDoctorSetting'),
+        array('method' => 'GET', 'endpoint' => 'safeupdate', 'callback' => 'lighthuntfpppluginSafeUpdate'),
     );
+}
+
+// GET /api/plugin/lighthunt-fpp-plugin/safeupdate
+// Read-only pre-update check endpoint. This plugin repository has no built-in auto-updater;
+// Falcon Player manages plugin installation and updates externally.
+function lighthuntfpppluginSafeUpdate()
+{
+    $fpp = LightHunt\lh_fpp_status();
+    $schedule = LightHunt\lh_fpp_schedule_read();
+    $result = LightHunt\lh_safe_to_update(
+        is_array($fpp) ? $fpp : null,
+        is_array($schedule) ? $schedule : null
+    );
+    $result['checkOnly'] = true;
+    return json($result);
 }
 
 // GET /api/plugin/lighthunt-fpp-plugin/status
